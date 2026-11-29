@@ -145,6 +145,41 @@ fn slugify(name: &str) -> String {
     slug
 }
 
+/// A station the `OpenDataNI` CSVs lack, added by hand (rows shaped like
+/// the CSVs' own: `name` is a CSV-style `NAME`, so the id and display name
+/// come out of the same `slugify` and `display_name` as every other row).
+struct SupplementaryStation {
+    name: &'static str,
+    lat: f64,
+    long: f64,
+}
+
+/// Stations on the NIR map that neither 2023-vintage `OpenDataNI` CSV lists
+/// (added 2026-11-29; owner rule: a rare or missing station is stored, not
+/// hidden). Plain "Coleraine" (the mainline interchange; only its
+/// "Coleraine University" halt is in the Halts CSV) looks like an omission
+/// from Translink's own survey. "Cullybackey" reopened in December 2024,
+/// after the CSVs were captured. Coordinates are WGS84 decimal degrees from
+/// Wikipedia's station articles ("Coleraine railway station", "Cullybackey
+/// railway station", read 2026-11-29), cross-checked against
+/// `OpenStreetMap`'s station nodes (Coleraine 55.13396, -6.66267;
+/// Cullybackey 54.88813, -6.34453), which agree to within about 40m, and
+/// against the neighbouring CSV rows (Ballymena, Ballymoney, Coleraine
+/// University). A row here is skipped when a CSV row already supplies the
+/// same bare name, so the upstream data wins once it catches up.
+const SUPPLEMENTARY_STATIONS: &[SupplementaryStation] = &[
+    SupplementaryStation {
+        name: "COLERAINE RAIL STATION",
+        lat: 55.133_856,
+        long: -6.662_937,
+    },
+    SupplementaryStation {
+        name: "CULLYBACKEY RAIL STATION",
+        lat: 54.888_056,
+        long: -6.344_722,
+    },
+];
+
 /// Parses both real `OpenDataNI` CSVs (raw bytes, as fetched over HTTP) into
 /// the filtered, deduped, `NorthernIreland`-tagged station catalogue.
 /// Order of operations matters: Stations rows are processed (and their
@@ -180,6 +215,22 @@ pub(crate) fn map_stations(
         }
         seen_bare_names.insert(bare);
         push_station_if_id_is_new(&mut stations, &mut seen_ids, row);
+    }
+
+    for extra in SUPPLEMENTARY_STATIONS {
+        if !seen_bare_names.insert(bare_name(extra.name).to_string()) {
+            continue;
+        }
+        push_station_if_id_is_new(
+            &mut stations,
+            &mut seen_ids,
+            RawRow {
+                name: extra.name.to_owned(),
+                comment: None,
+                lat: extra.lat,
+                long: extra.long,
+            },
+        );
     }
 
     Ok(stations)
@@ -320,16 +371,9 @@ fn push_station_if_id_is_new(
 /// is `slugify`'d from a name that genuinely exists in `map_stations`'
 /// own output.
 ///
-/// **Two real, upstream data gaps, not bugs in this function**: the
-/// map shows "Cullybackey" and plain "Coleraine" (the mainline interchange
-/// station, not just its "Coleraine University" halt) on the
-/// Derry~Londonderry Line, but NEITHER appears in either `OpenDataNI` CSV at
-/// all (confirmed by grepping both fetched files this session) --
-/// Cullybackey reopened in December 2024, after these 2023-vintage CSVs
-/// were captured; plain "Coleraine" appears to be a genuine omission from
-/// Translink's own 2023 survey. Both are skipped below rather than
-/// invented -- no real `island_of_ireland_stations.id` exists for either
-/// today.
+/// Cullybackey and plain Coleraine are missing from both `OpenDataNI` CSVs;
+/// `map_stations` adds them from `SUPPLEMENTARY_STATIONS`, so they are on
+/// the Derry~Londonderry Line below.
 /// The fields every NIR line shares: the operator, and no colours (the
 /// map's colours are not published as data, so none are invented).
 fn nir_line() -> IslandOfIrelandLineDefinition {
@@ -400,8 +444,6 @@ pub(crate) fn map_lines() -> Vec<IslandOfIrelandLineDefinition> {
         // the Larne Line above -- a real, shared trunk, not a data error
         // (design spec §2.3's own ELR grouping: both lines' segments
         // originate from the same Belfast-side junction cluster).
-        // Cullybackey and plain Coleraine are real gaps, not included --
-        // see this function's own doc comment above.
         IslandOfIrelandLineDefinition {
             id: "nir-londonderry-line".to_string(),
             name: "Derry~Londonderry Line".to_string(),
@@ -413,6 +455,7 @@ pub(crate) fn map_lines() -> Vec<IslandOfIrelandLineDefinition> {
                 "MOSSLEY WEST RAIL HALT",
                 "ANTRIM RAIL STATION",
                 "BALLYMENA RAIL STATION",
+                "CULLYBACKEY RAIL STATION",
                 "BALLYMONEY RAIL STATION",
                 // Portrush branch, flattened into this same ordered list --
                 // same "one flat representative stopping pattern per line"
@@ -420,8 +463,8 @@ pub(crate) fn map_lines() -> Vec<IslandOfIrelandLineDefinition> {
                 // already makes for GTFS routes with multiple real
                 // variants (crates/poller-irish-rail-gtfs/src/mapping.rs:45-55),
                 // not a new posture. Branches off the real network at
-                // Coleraine, which is itself one of this function's two
-                // documented gaps.
+                // Coleraine.
+                "COLERAINE RAIL STATION",
                 "COLERAINE UNIVERSITY RAIL HALT",
                 "PORTRUSH DHU VARREN RAIL HALT",
                 "PORTRUSH RAIL STATION",
@@ -522,6 +565,40 @@ mod tests {
         assert!(!stations.iter().any(|s| s.name == "Lisburn"));
         assert!(stations.iter().any(|s| s.id == "nir-belfast-central"));
         assert!(stations.iter().any(|s| s.id == "nir-bangor"));
+    }
+
+    #[test]
+    fn map_stations_adds_the_supplementary_stations_and_lines_reference_them() {
+        let stations = map_stations(&stations_fixture(), &halts_fixture()).unwrap();
+        for (id, name) in [
+            ("nir-coleraine", "Coleraine"),
+            ("nir-cullybackey", "Cullybackey"),
+        ] {
+            let station = stations.iter().find(|s| s.id == id).expect(id);
+            assert_eq!(station.name, name);
+            assert!(station.latitude.is_some() && station.longitude.is_some());
+            let line = map_lines()
+                .into_iter()
+                .find(|l| l.id == "nir-londonderry-line")
+                .unwrap();
+            assert!(line.stations.iter().any(|s| s == id), "{id} on the line");
+        }
+    }
+
+    #[test]
+    fn a_csv_row_for_a_supplementary_station_wins() {
+        let stations_csv = format!(
+            "\u{FEFF}{STATIONS_CSV_HEADER}\
+             40,COLERAINE RAIL STATION,RAIL STATION,0,0,,55.1,-6.6\n"
+        )
+        .into_bytes();
+        let stations = map_stations(&stations_csv, &halts_fixture()).unwrap();
+        let coleraine: Vec<_> = stations
+            .iter()
+            .filter(|s| s.id == "nir-coleraine")
+            .collect();
+        assert_eq!(coleraine.len(), 1);
+        assert_eq!(coleraine[0].latitude, Some(55.1));
     }
 
     #[test]
