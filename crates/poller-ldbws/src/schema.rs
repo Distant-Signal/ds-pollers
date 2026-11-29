@@ -48,8 +48,11 @@ struct RdmServiceItem {
     /// identifier it shares with the CIF timetable.
     #[serde(rename = "serviceID")]
     service_id: String,
-    #[serde(rename = "operatorCode")]
-    operator_code: String,
+    /// Missing or `null`: the service is kept with an empty operator
+    /// (as `parse_arrivals` already does), never dropped and never a reason
+    /// to fail the whole board.
+    #[serde(default, rename = "operatorCode")]
+    operator_code: Option<String>,
     /// Missing or `null`: no destination, so `parse_departures` skips the
     /// service (logged) rather than failing the board.
     #[serde(default, deserialize_with = "null_as_default")]
@@ -242,7 +245,7 @@ pub(crate) fn parse_departures(json: &str) -> Result<Vec<StationDeparture>> {
 
             Some(StationDeparture {
                 service_id: service.service_id.clone(),
-                operator: service.operator_code.clone(),
+                operator: service.operator_code.clone().unwrap_or_default(),
                 destination_crs: destination.crs.clone(),
                 scheduled: service.std.clone(),
                 estimated: service.etd.clone(),
@@ -542,7 +545,7 @@ mod tests {
         // (one per association) — both must be flattened into one result.
         let service = RdmServiceItem {
             service_id: "svc".to_string(),
-            operator_code: "GW".to_string(),
+            operator_code: Some("GW".to_string()),
             destination: vec![RdmServiceLocation {
                 crs: "BRI".to_string(),
             }],
@@ -595,7 +598,7 @@ mod tests {
     fn skipped_stations_empty_when_no_calling_points_reported() {
         let service = RdmServiceItem {
             service_id: "svc".to_string(),
-            operator_code: "GW".to_string(),
+            operator_code: Some("GW".to_string()),
             destination: vec![RdmServiceLocation {
                 crs: "BRI".to_string(),
             }],
@@ -805,6 +808,29 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(parse_arrivals(EMPTY_OVERNIGHT_BOARD).expect("arrivals"), []);
+    }
+
+    #[test]
+    fn a_service_without_an_operator_code_is_kept_and_does_not_fail_the_board() {
+        let json = r#"
+            {
+                "trainServices": [
+                    {"serviceID": "a", "operatorCode": "GW", "destination": [{"crs": "RDG"}],
+                     "std": "10:00", "etd": "On time"},
+                    {"serviceID": "b", "destination": [{"crs": "OXF"}],
+                     "std": "10:05", "etd": "On time"},
+                    {"serviceID": "c", "operatorCode": null, "destination": [{"crs": "DID"}],
+                     "std": "10:10", "etd": "10:12"}
+                ]
+            }
+        "#;
+        let departures = parse_departures(json).expect("the board must still parse");
+        assert_eq!(departures.len(), 3);
+        assert_eq!(departures[0].operator, "GW");
+        assert_eq!(departures[1].service_id, "b");
+        assert_eq!(departures[1].operator, "");
+        assert_eq!(departures[2].operator, "");
+        assert_eq!(departures[2].delay_minutes, 2);
     }
 
     #[test]
