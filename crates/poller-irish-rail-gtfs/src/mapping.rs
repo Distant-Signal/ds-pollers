@@ -29,7 +29,7 @@
 //! what is repaired or dropped, and `feed_guard` for the whole-feed
 //! sharp-drop check.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
 use common::island_of_ireland::{
@@ -67,8 +67,8 @@ pub(crate) enum FeedIssue {
     /// A route with no trips at all: dropped (it would be a line with no
     /// stations).
     RouteWithoutTrips,
-    /// A route whose longest trip has no stop times, or none left once
-    /// dropped stops are removed: dropped for the same reason.
+    /// A route none of whose trips has a stop time left once dropped stops
+    /// are removed: dropped for the same reason.
     RouteWithoutStops,
     /// A stop with a missing or blank name that took its parent station's
     /// name instead. Kept; counted so a feed-wide regression is visible.
@@ -79,8 +79,9 @@ pub(crate) enum FeedIssue {
     /// A stop with missing, partial or implausible coordinates: kept with
     /// both coordinates omitted.
     StopInvalidCoordinates,
-    /// A line's reference to a dropped stop, removed from that line's
-    /// station list so no line points at a station that was not published.
+    /// A line's reference to a dropped stop (counted once per route and
+    /// stop), removed from that line's station list so no line points at a
+    /// station that was not published.
     LineStopDropped,
 }
 
@@ -224,22 +225,131 @@ pub(crate) fn map_stations(gtfs: &Gtfs, issues: &mut FeedIssues) -> Vec<IslandOf
         .collect()
 }
 
-/// For each route, picks that route's LONGEST trip (most `stop_times`) as
-/// the representative stopping pattern. A route can have multiple trips
-/// with different stopping patterns (e.g. a peak express skipping stops an
-/// off-peak service calls at); GTFS carries no single "canonical" stop
-/// sequence per route, only per-trip sequences. "Longest trip wins" is a
-/// concrete, defensible v1 choice (it captures the fullest possible
-/// picture of a route's own stations, at the cost of not distinguishing
-/// express/stopping variants) -- deliberately not a general timetable
-/// model. A future pass wanting real trip-variant awareness needs a
-/// different `IslandOfIrelandLineDefinition.stations` shape entirely, not a
-/// tweak to this function.
+/// One distinct stopping pattern of a route: its kept stations in
+/// `stop_sequence` order (repeats dropped, first call kept) and its GTFS
+/// `direction_id` (`0` or `1`) when the trip has one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Pattern {
+    stations: Vec<String>,
+    direction: Option<u8>,
+}
+
+impl Pattern {
+    /// A pattern over `stations` in call order, each station once (a loop's
+    /// closing call at its first station, or a repeated stop, is dropped).
+    fn new(stations: impl IntoIterator<Item = String>, direction: Option<u8>) -> Self {
+        let mut unique: Vec<String> = Vec::new();
+        for station in stations {
+            if !unique.contains(&station) {
+                unique.push(station);
+            }
+        }
+        Self {
+            stations: unique,
+            direction,
+        }
+    }
+}
+
+/// Whether `other` runs against `spine`. Two `direction_id`s settle it. When
+/// either is missing, the order of the stations they share does: reversed
+/// when more adjacent shared pairs descend than ascend in the spine's order.
+/// Fewer than two shared stations, or a tie, is the same direction (a
+/// short-working that shares one stop is merged, not set aside).
+fn runs_against(spine: &Pattern, other: &Pattern) -> bool {
+    if let (Some(a), Some(b)) = (spine.direction, other.direction) {
+        return a != b;
+    }
+    let positions: Vec<usize> = other
+        .stations
+        .iter()
+        .filter_map(|s| spine.stations.iter().position(|x| x == s))
+        .collect();
+    let descending = positions.windows(2).filter(|w| w[1] < w[0]).count();
+    let ascending = positions.windows(2).filter(|w| w[1] > w[0]).count();
+    descending > ascending
+}
+
+/// Inserts each station of `seq` missing from `order` right after the
+/// station before it in `seq` (which is already in `order`, being earlier in
+/// the same walk). A missing first station goes right before the first later
+/// station of `seq` that `order` has; a `seq` sharing nothing with `order`
+/// is appended. Stations already in `order` never move.
+fn insert_missing(order: &mut Vec<String>, seq: &[String]) {
+    let anchor_before = seq.iter().position(|s| order.contains(s));
+    for (i, station) in seq.iter().enumerate() {
+        if order.contains(station) {
+            continue;
+        }
+        let at = match (i.checked_sub(1), anchor_before) {
+            (Some(prev), _) => order.iter().position(|s| *s == seq[prev]).map(|p| p + 1),
+            (None, Some(next)) => order.iter().position(|s| *s == seq[next]),
+            (None, None) => None,
+        }
+        .unwrap_or(order.len());
+        order.insert(at, station.clone());
+    }
+}
+
+/// One ordered station list for a route from its distinct patterns.
+///
+/// The spine is the longest pattern (ties: the smaller station list, so the
+/// result never depends on feed order). Every other pattern running the
+/// spine's way then adds the stations the order lacks, each right after the
+/// station before it on that pattern ([`insert_missing`]), longest first.
+/// Spine stations never reorder, and a station appears once. When every
+/// pattern is a subsequence of the spine the result is the spine.
+///
+/// Patterns running against the spine (see [`runs_against`]) never
+/// contribute order, since the opposite direction's order would contradict
+/// the spine's. A station only they call at is not hidden: their stations are
+/// merged last, walked in reverse so they follow their neighbours in the
+/// spine's direction.
+///
+/// Limitation of an ordered list: a real branch (two diverging endings after
+/// a common stop) cannot be drawn as a list. Both endings are included, the
+/// shorter pattern's stations right after the common stop and before the
+/// rest of the spine, so a branch stop can sit between the common stop and
+/// stations it does not precede. That order is deterministic, not
+/// geographical.
+fn merge_patterns(mut patterns: Vec<Pattern>) -> Vec<String> {
+    patterns.sort_by(|a, b| {
+        b.stations
+            .len()
+            .cmp(&a.stations.len())
+            .then_with(|| a.cmp(b))
+    });
+    patterns.dedup();
+    let Some((spine, rest)) = patterns.split_first() else {
+        return Vec::new();
+    };
+    let mut order = spine.stations.clone();
+    let (against, along): (Vec<&Pattern>, Vec<&Pattern>) =
+        rest.iter().partition(|p| runs_against(spine, p));
+    for pattern in along {
+        insert_missing(&mut order, &pattern.stations);
+    }
+    for pattern in against {
+        let reversed: Vec<String> = pattern.stations.iter().rev().cloned().collect();
+        insert_missing(&mut order, &reversed);
+    }
+    order
+}
+
+/// For each route, builds the line's ordered `stations` from every trip's
+/// stopping pattern, not only the longest: a short-working that calls at a
+/// stop the longest trip skips, or a variant ending, still has its stop on
+/// the line (rare data is not hidden). GTFS has no canonical stop sequence
+/// per route, only per-trip ones, so [`merge_patterns`] starts from the
+/// longest pattern and inserts the other same-direction patterns' extra
+/// stations next to their neighbours, keeping `stations` the ordered list of
+/// station ids it always was. Branches stay a limitation of that shape (see
+/// [`merge_patterns`]).
 ///
 /// Stops missing from `kept_stations` (dropped by [`map_stations`]) are
-/// removed from the pattern, and a route left with no stations (no trips,
-/// an empty longest trip, or only dropped stops) is dropped rather than
-/// emitted as a line with an empty station list.
+/// removed from the patterns (counted once per route and stop), and a route
+/// left with no stations (no trips, no stop times, or only dropped stops) is
+/// dropped rather than emitted as a line with an empty station list.
 pub(crate) fn map_lines(
     gtfs: &Gtfs,
     kept_stations: &HashSet<&str>,
@@ -257,24 +367,38 @@ pub(crate) fn map_lines(
     gtfs.routes
         .values()
         .filter_map(|route| {
-            let Some(trip) = trips_by_route
-                .get(route.id.as_str())
-                .and_then(|trips| trips.iter().max_by_key(|t| t.stop_times.len()))
-            else {
+            let Some(trips) = trips_by_route.get(route.id.as_str()) else {
                 issues.add(FeedIssue::RouteWithoutTrips);
                 return None;
             };
 
-            let mut stop_times: Vec<&gtfs_structures::StopTime> = trip.stop_times.iter().collect();
-            stop_times.sort_by_key(|st| st.stop_sequence);
-            let mut stations = Vec::with_capacity(stop_times.len());
-            for st in stop_times {
-                if kept_stations.contains(st.stop.id.as_str()) {
-                    stations.push(st.stop.id.clone());
-                } else {
-                    issues.add(FeedIssue::LineStopDropped);
+            let mut dropped: BTreeSet<&str> = BTreeSet::new();
+            let mut patterns = Vec::with_capacity(trips.len());
+            for trip in trips {
+                let mut stop_times: Vec<&gtfs_structures::StopTime> =
+                    trip.stop_times.iter().collect();
+                stop_times.sort_by_key(|st| st.stop_sequence);
+                let mut kept = Vec::with_capacity(stop_times.len());
+                for st in stop_times {
+                    if kept_stations.contains(st.stop.id.as_str()) {
+                        kept.push(st.stop.id.clone());
+                    } else {
+                        dropped.insert(st.stop.id.as_str());
+                    }
+                }
+                let direction = trip.direction_id.map(|d| match d {
+                    gtfs_structures::DirectionType::Outbound => 0,
+                    gtfs_structures::DirectionType::Inbound => 1,
+                });
+                let pattern = Pattern::new(kept, direction);
+                if !pattern.stations.is_empty() {
+                    patterns.push(pattern);
                 }
             }
+            for _ in &dropped {
+                issues.add(FeedIssue::LineStopDropped);
+            }
+            let stations = merge_patterns(patterns);
             if stations.is_empty() {
                 issues.add(FeedIssue::RouteWithoutStops);
                 return None;
@@ -642,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn a_route_whose_longest_trip_has_no_stops_is_dropped_and_counted() {
+    fn a_route_whose_trips_have_no_stops_is_dropped_and_counted() {
         let mapped = map_feed(&feed(
             "STOP_A,Zesttown,53.0,-6.0,,\n",
             "ROUTE_1,IR,,Zesttown - Zorough,2\n",
@@ -707,5 +831,155 @@ mod tests {
         assert_eq!(mapped.issues.count(FeedIssue::StopInvalidCoordinates), 5);
         // A kept stop stays on its line.
         assert_eq!(mapped.lines[0].stations, ["GOOD", "ZERO"]);
+    }
+
+    fn pattern(stations: &[&str], direction: Option<u8>) -> Pattern {
+        Pattern::new(stations.iter().map(|s| (*s).to_owned()), direction)
+    }
+
+    fn merged(patterns: Vec<Pattern>) -> Vec<String> {
+        merge_patterns(patterns)
+    }
+
+    #[test]
+    fn subsets_of_the_longest_pattern_leave_it_unchanged() {
+        let order = merged(vec![
+            pattern(&["A", "C"], None),
+            pattern(&["A", "B", "C", "D"], None),
+            pattern(&["B", "D"], None),
+        ]);
+        assert_eq!(order, ["A", "B", "C", "D"]);
+    }
+
+    #[test]
+    fn a_short_working_with_an_extra_stop_adds_it_after_its_predecessor() {
+        let order = merged(vec![
+            pattern(&["A", "B", "C", "D"], None),
+            pattern(&["B", "X", "C"], None),
+        ]);
+        assert_eq!(order, ["A", "B", "X", "C", "D"]);
+    }
+
+    #[test]
+    fn an_extra_first_stop_goes_before_its_first_known_successor() {
+        let order = merged(vec![
+            pattern(&["A", "B", "C"], None),
+            pattern(&["X", "B", "C"], None),
+        ]);
+        assert_eq!(order, ["A", "X", "B", "C"]);
+    }
+
+    #[test]
+    fn a_branch_includes_both_endings_after_the_common_stop() {
+        let order = merged(vec![
+            pattern(&["A", "B", "E", "F"], None),
+            pattern(&["A", "B", "C", "D"], None),
+        ]);
+        // Same length: the smaller list is the spine, so the result is the
+        // same whichever order the trips came in.
+        assert_eq!(order, ["A", "B", "E", "F", "C", "D"].map(String::from));
+        let flipped = merged(vec![
+            pattern(&["A", "B", "C", "D"], None),
+            pattern(&["A", "B", "E", "F"], None),
+        ]);
+        assert_eq!(order, flipped);
+    }
+
+    #[test]
+    fn a_loop_lists_each_station_once() {
+        let order = merged(vec![
+            pattern(&["A", "B", "C", "A"], None),
+            pattern(&["A", "B", "X", "C", "A"], None),
+        ]);
+        assert_eq!(order, ["A", "B", "X", "C"]);
+    }
+
+    #[test]
+    fn reverse_trips_set_no_order_but_their_own_stops_are_kept() {
+        let order = merged(vec![
+            pattern(&["A", "B", "C", "D", "E"], None),
+            // Inferred reverse: D, C, B with Y between C and B.
+            pattern(&["D", "C", "Y", "B"], None),
+        ]);
+        assert_eq!(order, ["A", "B", "Y", "C", "D", "E"]);
+    }
+
+    #[test]
+    fn direction_ids_decide_the_direction_when_both_are_present() {
+        // One shared stop (no order to infer from), opposite direction_ids:
+        // set aside, then merged in reverse (Y follows Z's reverse).
+        let order = merged(vec![
+            pattern(&["A", "B", "C"], Some(0)),
+            pattern(&["Z", "Y", "C"], Some(1)),
+        ]);
+        assert_eq!(order, ["A", "B", "C", "Y", "Z"].map(String::from));
+        // The same trips with the same direction_id merge forwards.
+        let same = merged(vec![
+            pattern(&["A", "B", "C"], Some(0)),
+            pattern(&["Z", "Y", "C"], Some(0)),
+        ]);
+        assert_eq!(same, ["A", "B", "Z", "Y", "C"].map(String::from));
+    }
+
+    #[test]
+    fn a_pattern_sharing_nothing_is_appended() {
+        let order = merged(vec![pattern(&["A", "B"], None), pattern(&["X"], None)]);
+        assert_eq!(order, ["A", "B", "X"]);
+    }
+
+    #[test]
+    fn feed_order_of_trips_does_not_change_the_line() {
+        let stop_times = "LONG,08:00:00,08:00:00,A,1\nLONG,08:10:00,08:10:00,B,2\nLONG,08:20:00,08:20:00,C,3\n\
+                          SHORT,09:00:00,09:00:00,B,1\nSHORT,09:05:00,09:05:00,X,2\nSHORT,09:10:00,09:10:00,C,3\n";
+        let mapped = map_feed(&feed(
+            "A,Aa,53.0,-6.0,,\nB,Bb,53.1,-6.1,,\nC,Cc,53.2,-6.2,,\nX,Xx,53.3,-6.3,,\n",
+            "R,IR,,Aa - Cc,2\n",
+            "R,WEEKDAY,SHORT\nR,WEEKDAY,LONG\n",
+            stop_times,
+        ));
+        assert_eq!(mapped.lines[0].stations, ["A", "B", "X", "C"]);
+    }
+
+    #[test]
+    fn a_dropped_stop_on_a_short_trip_is_counted_once_per_route() {
+        let mapped = map_feed(&feed(
+            "A,Aa,53.0,-6.0,,\nB,Bb,53.1,-6.1,,\nORPHAN,,53.2,-6.2,,\n",
+            "R,IR,,Aa - Bb,2\n",
+            "R,WEEKDAY,T1\nR,WEEKDAY,T2\n",
+            "T1,08:00:00,08:00:00,A,1\nT1,08:10:00,08:10:00,ORPHAN,2\nT1,08:20:00,08:20:00,B,3\n\
+             T2,09:00:00,09:00:00,A,1\nT2,09:10:00,09:10:00,ORPHAN,2\n",
+        ));
+        assert_eq!(mapped.lines[0].stations, ["A", "B"]);
+        assert_eq!(mapped.issues.count(FeedIssue::LineStopDropped), 1);
+    }
+
+    #[test]
+    fn trip_direction_ids_from_the_feed_are_read() {
+        let files: [(&str, String); 6] = [
+            ("agency.txt", AGENCY.to_owned()),
+            (
+                "stops.txt",
+                format!(
+                    "{STOPS_HEADER}A,Aa,53.0,-6.0,,\nB,Bb,53.1,-6.1,,\nC,Cc,53.2,-6.2,,\nY,Yy,53.3,-6.3,,\nZ,Zz,53.4,-6.4,,\n"
+                ),
+            ),
+            ("routes.txt", format!("{ROUTES_HEADER}R,IR,,Aa - Cc,2\n")),
+            (
+                "trips.txt",
+                "route_id,service_id,trip_id,direction_id\nR,WEEKDAY,OUT,0\nR,WEEKDAY,BACK,1\n"
+                    .to_owned(),
+            ),
+            (
+                "stop_times.txt",
+                format!(
+                    "{STOP_TIMES_HEADER}OUT,08:00:00,08:00:00,A,1\nOUT,08:10:00,08:10:00,B,2\nOUT,08:20:00,08:20:00,C,3\n\
+                     BACK,09:00:00,09:00:00,Z,1\nBACK,09:10:00,09:10:00,Y,2\nBACK,09:20:00,09:20:00,C,3\n"
+                ),
+            ),
+            ("calendar.txt", CALENDAR.to_owned()),
+        ];
+        let gtfs = parse_feed(std::io::Cursor::new(zip_bytes(&files))).expect("parse feed");
+        let mapped = map_feed(&gtfs);
+        assert_eq!(mapped.lines[0].stations, ["A", "B", "C", "Y", "Z"]);
     }
 }
