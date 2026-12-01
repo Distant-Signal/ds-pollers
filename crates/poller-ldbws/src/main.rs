@@ -31,6 +31,7 @@
 
 mod budget;
 mod config;
+mod gaps;
 mod platform_history;
 mod rotation;
 mod sample_source;
@@ -47,7 +48,8 @@ use chrono::Utc;
 use clap::Parser;
 use common::ingest::{self, RDM_AUTH_HEADER_NAME};
 use common::{
-    StationArrival, StationDeparture, StationSample, TrackedStopArrivalBoard, TrackedStopBoard,
+    StationArrival, StationDeparture, StationSample, StationSampleFailure, TrackedStopArrivalBoard,
+    TrackedStopBoard,
 };
 use config::Config;
 use platform_history::PlatformHistory;
@@ -385,6 +387,7 @@ async fn poll_once(
         completed,
         skipped_for_budget,
         invalid_crs,
+        failures,
         cut_short: _,
     } = sample_stations_within_budget(
         client,
@@ -437,6 +440,11 @@ async fn poll_once(
     };
     let all_failed = every_request_failed(attempted, sampled, &tracked);
     let result = deliver_cycle(config, sink, samples, &tracked, now).await;
+    // The failure markers go after the samples, only once they were
+    // delivered, and never fail the cycle (`deliver_failures`).
+    if result.is_ok() {
+        deliver_failures(sink, &failures).await;
+    }
     let progressed = match &result {
         Ok(delivered) => {
             rotation.advance(&polled, completed);
@@ -507,6 +515,32 @@ async fn deliver_cycle(
     )
     .await
     .map(|()| delivered)
+}
+
+/// How long a cycle waits for the failure markers' XADD. Short: they are
+/// advisory, and a cycle must not wait on Redis for them.
+const FAILURES_DELIVERY_BUDGET: Duration = Duration::from_secs(5);
+
+/// Sends this cycle's station fetch failures as their own snapshot, after
+/// the samples were delivered (so they can neither supersede a held samples
+/// snapshot nor reorder ahead of it). A failure to send is logged and
+/// dropped: the station is simply unlabelled this cycle and, still failing,
+/// labelled by a later one.
+async fn deliver_failures(sink: &SampleSink, failures: &[StationSampleFailure]) {
+    if failures.is_empty() {
+        return;
+    }
+    match sink
+        .deliver_failures(failures, FAILURES_DELIVERY_BUDGET)
+        .await
+    {
+        Ok(()) => gaps::record_emitted(failures.iter().map(|failure| failure.reason)),
+        Err(err) => tracing::warn!(
+            error = ?err,
+            failed_stations = failures.len(),
+            "could not send the station fetch failure markers; dropping them"
+        ),
+    }
 }
 
 /// The stations to sample this cycle: the current list or, while Postgres
@@ -713,6 +747,10 @@ struct CycleSampling {
     /// response body -- a permanent error, handled apart from the
     /// transient failures that are just logged and retried next time.
     invalid_crs: Vec<(String, String)>,
+    /// Stations whose fetch failed this cycle (other than as an invalid
+    /// CRS), each with the reason word, to send as failure markers instead
+    /// of skipping them silently.
+    failures: Vec<StationSampleFailure>,
     /// The time budget ran out before every station was attempted. The
     /// normal case in production: the next cycle carries on from here.
     cut_short: bool,
@@ -768,6 +806,7 @@ async fn sample_stations_until(
         completed: 0,
         skipped_for_budget: None,
         invalid_crs: Vec::new(),
+        failures: Vec::new(),
         cut_short: false,
     };
     sampling.cut_short = {
@@ -824,12 +863,16 @@ async fn sample_all_stations(
             return;
         }
         match fetch_departures(client, config, request_budget, crs).await {
-            Ok(mut departures) => {
+            Ok(FetchedBoard {
+                mut departures,
+                truncated_to,
+            }) => {
                 platform_history.apply(crs, &mut departures, std::time::Instant::now());
                 out.samples.push(StationSample {
                     crs: crs.clone(),
                     polled_at: Utc::now(),
                     departures,
+                    truncated_to,
                 });
             }
             Err(err) => match err.downcast::<InvalidCrs>() {
@@ -837,7 +880,18 @@ async fn sample_all_stations(
                 // here every cycle.
                 Ok(invalid) => out.invalid_crs.push((crs.clone(), invalid.body)),
                 Err(err) => {
-                    tracing::error!(crs = %crs, error = ?err, "failed to sample station; skipping");
+                    let reason = gaps::classify(&err);
+                    tracing::error!(
+                        crs = %crs,
+                        error = ?err,
+                        reason = reason.as_str(),
+                        "failed to sample station; sending a failure marker"
+                    );
+                    out.failures.push(StationSampleFailure {
+                        crs: crs.clone(),
+                        failed_at: Utc::now(),
+                        reason,
+                    });
                 }
             },
         }
@@ -857,6 +911,7 @@ const TRACKED_STOP_TARGETS_METRIC: &str = "ldbws_tracked_stop_targets";
 
 /// Every tracked-stop series at 0, so `rate()` works before the first poll.
 fn register_tracked_stop_metrics() {
+    gaps::register_metrics();
     for outcome in ["ok", "error"] {
         metrics::counter!(
             ds_runtime::metrics::metric_name(TRACKED_STOP_POLLS_METRIC),
@@ -1390,6 +1445,14 @@ async fn fetch_departures_once(
     Ok(poller_http::read_capped_text(response, MAX_BODY_BYTES, "ldbws").await?)
 }
 
+/// One station's board as fetched: its departures, and the `numRows` it was
+/// cut at when it reached that cap (`gaps::truncated_to`).
+#[derive(Debug)]
+struct FetchedBoard {
+    departures: Vec<StationDeparture>,
+    truncated_to: Option<u16>,
+}
+
 /// Samples a single station, retrying a 500 with progressively smaller
 /// `numRows` values (see `numrows_step_down`) before giving up for this
 /// cycle -- the evidence-backed fix for the reported "failed to sample
@@ -1406,7 +1469,7 @@ async fn fetch_departures(
     config: &Config,
     request_budget: &mut RequestBudget,
     crs: &str,
-) -> anyhow::Result<Vec<StationDeparture>> {
+) -> anyhow::Result<FetchedBoard> {
     let mut num_rows = config.num_rows;
     let mut attempt = 1;
     let mut fell_back = false;
@@ -1445,7 +1508,11 @@ async fn fetch_departures(
                     )
                     .increment(1);
                 }
-                return schema::parse_departures(&body);
+                let board = schema::parse_board(&body)?;
+                return Ok(FetchedBoard {
+                    truncated_to: gaps::truncated_to(num_rows, board.service_count),
+                    departures: board.departures,
+                });
             }
             Err(FetchError::Other(err)) => return Err(err),
             Err(FetchError::Status(status, body)) if is_invalid_crs_response(status, &body) => {
@@ -1471,9 +1538,13 @@ async fn fetch_departures(
                         )
                         .increment(1);
                     }
-                    anyhow::bail!(
-                        "LDBWS fetch failed for {crs} after {attempt} attempt(s), last numRows={num_rows}: {status} {body}"
-                    );
+                    return Err(gaps::FetchFailure {
+                        reason: gaps::classify_status(status),
+                        message: format!(
+                            "LDBWS fetch failed for {crs} after {attempt} attempt(s), last numRows={num_rows}: {status} {body}"
+                        ),
+                    }
+                    .into());
                 };
 
                 tracing::warn!(
@@ -1646,8 +1717,8 @@ mod tests {
             .expect("a 200 on the first try must succeed");
         let elapsed = start.elapsed();
 
-        assert_eq!(departures.len(), 1);
-        assert_eq!(departures[0].service_id, "svc-1");
+        assert_eq!(departures.departures.len(), 1);
+        assert_eq!(departures.departures[0].service_id, "svc-1");
         // No retry means no `NUMROWS_RETRY_DELAY` sleep was ever hit.
         assert!(
             elapsed < NUMROWS_RETRY_DELAY,
@@ -1883,8 +1954,8 @@ mod tests {
             .await
             .expect("falling back to numRows=5 must recover");
 
-        assert_eq!(departures.len(), 1);
-        assert_eq!(departures[0].service_id, "svc-1");
+        assert_eq!(departures.departures.len(), 1);
+        assert_eq!(departures.departures[0].service_id, "svc-1");
         // The two `.expect`/`.up_to_n_times` mock assertions above (checked
         // on `Drop`) confirm exactly one request was made at numRows=10 and
         // exactly one at numRows=5 -- the fallback, not a coincidence of a
@@ -2002,6 +2073,160 @@ mod tests {
             samples.len() < stations.len(),
             "a budget-cut cycle must not have sampled every station: {samples:?}"
         );
+    }
+
+    /// A board of `count` train services.
+    fn board_of(count: usize) -> String {
+        let services: Vec<String> = (0..count)
+            .map(|i| {
+                format!(
+                    r#"{{"serviceID":"svc-{i}","operatorCode":"GW","destination":[{{"crs":"RDG"}}],"std":"10:00","etd":"10:05","isCancelled":false}}"#
+                )
+            })
+            .collect();
+        format!(r#"{{"trainServices":[{}]}}"#, services.join(","))
+    }
+
+    #[tokio::test]
+    async fn a_board_is_labelled_truncated_only_when_it_reached_the_cap() {
+        let server = MockServer::start().await;
+        for (crs, count) in [("UND", 2), ("AT_", 3), ("OVR", 4)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/GetDepBoardWithDetails/{crs}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(board_of(count)))
+                .mount(&server)
+                .await;
+        }
+        let config = test_config(server.uri(), 3);
+        let client = Client::new();
+        let mut budget = RequestBudget::unlimited();
+        let mut cap = Vec::new();
+        for crs in ["UND", "AT_", "OVR"] {
+            let board = fetch_departures(&client, &config, &mut budget, crs)
+                .await
+                .expect("fetches");
+            cap.push(board.truncated_to);
+        }
+        assert_eq!(cap, [None, Some(3), Some(3)]);
+    }
+
+    #[tokio::test]
+    async fn a_fallback_board_is_judged_against_the_numrows_it_was_fetched_with() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/GetDepBoardWithDetails/PAD"))
+            .and(query_param("numRows", "10"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/GetDepBoardWithDetails/PAD"))
+            .and(query_param("numRows", "5"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(board_of(5)))
+            .mount(&server)
+            .await;
+        let config = test_config(server.uri(), 10);
+        let board = fetch_departures(
+            &Client::new(),
+            &config,
+            &mut RequestBudget::unlimited(),
+            "PAD",
+        )
+        .await
+        .expect("falls back");
+        assert_eq!(board.truncated_to, Some(5));
+    }
+
+    #[tokio::test]
+    async fn a_failed_station_sends_a_marker_and_does_not_suppress_the_others() {
+        let server = MockServer::start().await;
+        for crs in ["AAA", "CCC"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/GetDepBoardWithDetails/{crs}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(ONE_SERVICE_BODY))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/GetDepBoardWithDetails/BBB"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/GetDepBoardWithDetails/DDD"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("bad key"))
+            .mount(&server)
+            .await;
+        // A 5xx at the last numRows.
+        Mock::given(method("GET"))
+            .and(path("/GetDepBoardWithDetails/EEE"))
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&server)
+            .await;
+        let config = test_config(server.uri(), 1);
+        let stations: Vec<String> = ["AAA", "BBB", "CCC", "DDD", "EEE"]
+            .map(String::from)
+            .to_vec();
+        let CycleSampling {
+            samples,
+            failures,
+            completed,
+            ..
+        } = sample_stations_within_budget(
+            &Client::new(),
+            &config,
+            &mut PlatformHistory::new(),
+            &mut RequestBudget::unlimited(),
+            &stations,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(completed, 5);
+        let sampled: Vec<&str> = samples.iter().map(|s| s.crs.as_str()).collect();
+        assert_eq!(sampled, ["AAA", "CCC"]);
+        let failed: Vec<(&str, &str)> = failures
+            .iter()
+            .map(|f| (f.crs.as_str(), f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("BBB", "rate_limited"),
+                ("DDD", "other"),
+                ("EEE", "upstream_error")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_timeout_is_a_timeout_and_an_unreachable_host_is_network() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/GetDepBoardWithDetails/SLO"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+            .mount(&server)
+            .await;
+        let config = test_config(server.uri(), 1);
+        let quick = Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .expect("client");
+        let err = fetch_departures(&quick, &config, &mut RequestBudget::unlimited(), "SLO")
+            .await
+            .expect_err("times out");
+        assert_eq!(gaps::classify(&err), common::StationFetchFailure::Timeout);
+
+        let config = test_config("http://127.0.0.1:1".to_owned(), 1);
+        let err = fetch_departures(
+            &Client::new(),
+            &config,
+            &mut RequestBudget::unlimited(),
+            "SLO",
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(gaps::classify(&err), common::StationFetchFailure::Network);
     }
 
     #[tokio::test]

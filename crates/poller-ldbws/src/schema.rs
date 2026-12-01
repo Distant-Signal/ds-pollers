@@ -303,11 +303,27 @@ fn to_departure(service: &RdmServiceItem, mode: Option<ServiceMode>) -> Option<S
 /// CRS. `headcode` is always `None`: confirmed absent from this API's
 /// schema entirely.
 pub(crate) fn parse_departures(json: &str) -> Result<Vec<StationDeparture>> {
+    parse_board(json).map(|board| board.departures)
+}
+
+/// A parsed departure board: its departures, and how many services the
+/// response carried (every train, bus and ferry item as sent, including any
+/// `departures` dropped for having no destination), which is what a
+/// `numRows` cap is compared with.
+#[derive(Debug)]
+pub(crate) struct ParsedBoard {
+    pub departures: Vec<StationDeparture>,
+    pub service_count: usize,
+}
+
+/// [`parse_departures`], keeping the response's service count.
+pub(crate) fn parse_board(json: &str) -> Result<ParsedBoard> {
     let board: RdmStationBoard = serde_json::from_str(json)?;
     let buses = other_mode_items(&board.buses, "bus");
     let ferries = other_mode_items(&board.ferries, "ferry");
+    let service_count = board.trains.len() + buses.len() + ferries.len();
 
-    Ok(board
+    let departures = board
         .trains
         .iter()
         .filter_map(|service| to_departure(service, None))
@@ -321,7 +337,11 @@ pub(crate) fn parse_departures(json: &str) -> Result<Vec<StationDeparture>> {
                 .iter()
                 .filter_map(|service| to_departure(service, Some(ServiceMode::Ferry))),
         )
-        .collect())
+        .collect();
+    Ok(ParsedBoard {
+        departures,
+        service_count,
+    })
 }
 
 /// One `trainServices` item of an RDM arrival board

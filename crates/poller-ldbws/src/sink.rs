@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use common::ingest::DataRejected;
-use common::{StationSample, TrackedStopArrivalBoard, TrackedStopBoard};
+use common::{StationSample, StationSampleFailure, TrackedStopArrivalBoard, TrackedStopBoard};
 use ingest_stream::SchemaId;
 use ingest_stream::envelope::EnvelopeError;
 use ingest_stream::snapshot::{ROWS_PER_PART, Snapshot, SnapshotProducer};
@@ -115,6 +115,61 @@ impl SampleSink {
             )),
         }
     }
+
+    /// Delivers station fetch failures (`station-sample-failures/1`, on the
+    /// same stream) as a snapshot of their own, waiting up to `budget` for
+    /// the XADD. Call it only once the cycle's samples were delivered: a
+    /// producer holds just the latest snapshot, so this must not replace an
+    /// unsent one.
+    pub(crate) async fn deliver_failures(
+        &self,
+        failures: &[StationSampleFailure],
+        budget: Duration,
+    ) -> anyhow::Result<()> {
+        let snapshot = encode_failures(&self.stream, failures)?;
+        let receipt = self.stream.submit(snapshot).await?;
+        match tokio::time::timeout(budget, receipt.written()).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(anyhow::anyhow!(
+                "station failures snapshot not written to {}: {err}",
+                self.stream.stream()
+            )),
+            Err(_) => Err(anyhow::anyhow!(
+                "{} unavailable for {}s; dropping the station failures snapshot",
+                self.stream.stream(),
+                budget.as_secs()
+            )),
+        }
+    }
+}
+
+/// The schema of a station fetch failures part.
+fn failures_schema() -> SchemaId {
+    #[expect(clippy::expect_used, reason = "a constant, valid schema id")]
+    SchemaId::new(common::STATION_SAMPLE_FAILURES_SCHEMA, 1).expect("valid schema id")
+}
+
+/// Failures as a `station-sample-failures/1` snapshot, at its newest
+/// `failed_at`.
+fn encode_failures(
+    stream: &SnapshotProducer,
+    failures: &[StationSampleFailure],
+) -> Result<Snapshot, EnvelopeError> {
+    let produced_at = failures
+        .iter()
+        .map(|failure| failure.failed_at)
+        .max()
+        .unwrap_or_else(Utc::now);
+    let mut snapshot = Snapshot::new();
+    snapshot.add(
+        stream.stream(),
+        &failures_schema(),
+        stream.producer_id(),
+        produced_at,
+        failures,
+        ROWS_PER_PART,
+    )?;
+    Ok(snapshot)
 }
 
 /// The schema of a tracked-stop boards part (DS-127).
@@ -185,6 +240,7 @@ mod tests {
             crs: crs.to_owned(),
             polled_at,
             departures: Vec::new(),
+            truncated_to: None,
         }
     }
 
@@ -198,6 +254,33 @@ mod tests {
                 "poller-ldbws",
             ),
         }
+    }
+
+    #[test]
+    fn failures_are_their_own_schema_on_the_same_stream() {
+        let sink = stream_sink("redis://127.0.0.1:1", "unused");
+        let t0: DateTime<Utc> = "2026-10-08T12:00:00Z".parse().unwrap();
+        let failures = vec![
+            StationSampleFailure {
+                crs: "PAD".to_owned(),
+                failed_at: t0,
+                reason: common::StationFetchFailure::Timeout,
+            },
+            StationSampleFailure {
+                crs: "EUS".to_owned(),
+                failed_at: t0 + TimeDelta::seconds(5),
+                reason: common::StationFetchFailure::UpstreamError,
+            },
+        ];
+        let snapshot = encode_failures(&sink.stream, &failures).unwrap();
+        assert_eq!(snapshot.rows(), [("station-sample-failures".to_owned(), 2)]);
+        let parts: Vec<Envelope> = snapshot
+            .parts()
+            .iter()
+            .map(|part| Envelope::decode(&part.fields).unwrap())
+            .collect();
+        assert_eq!(parts[0].schema.to_string(), "station-sample-failures/1");
+        assert_eq!(parts[0].produced_at, t0 + TimeDelta::seconds(5));
     }
 
     #[test]
