@@ -22,6 +22,17 @@ The deployed versions are pinned by digest in
 installed there but not running yet, so until it is, a ds-deploy pull
 request bumps a pin by hand.
 
+## Bus and ferry services (poller-ldbws)
+
+`poller-ldbws` carries each board's `busServices` and `ferryServices` as
+departures with a `mode` label (`bus` or `ferry`), after the board's trains;
+train rows have no `mode`. Rare or untracked services are shown and labelled,
+not dropped. A bus or ferry item that does not fit the service shape (no
+`serviceID`, `std`, `etd` or destination) is logged and skipped without
+failing the board. The platform history ignores them, and the consumers
+(ingest-writer, the aggregator, the api) must be live before this image is
+deployed: an older writer drops `mode` and the rows would look like trains.
+
 ## ds-core
 
 The shared crates (`common`, `ds-runtime`, `health-http`, `ingest-stream`, `ds-store`, `ds-lines`) come from

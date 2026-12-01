@@ -71,12 +71,20 @@ impl PlatformHistory {
     /// board may be a window of the station's departures, see
     /// [`FORGET_AFTER`]); [`PlatformHistory::prune`] forgets them by age.
     ///
+    /// A bus or ferry row (`mode` set) is left untouched and never
+    /// remembered: it must not enter the platform statistics.
+    ///
     /// A departure with `platform: None` this cycle (still unallocated, or
     /// genuinely unknown) is left with `planned_platform: None` too and is
     /// NOT remembered yet -- there is nothing to plan against until a real
     /// platform value is first seen.
     pub(crate) fn apply(&mut self, crs: &str, departures: &mut [StationDeparture], now: Instant) {
         for departure in departures.iter_mut() {
+            // A bus or ferry has no platform at this station in the sense
+            // platform statistics mean: keep it out of the history.
+            if departure.mode.is_some() {
+                continue;
+            }
             let key = (crs.to_string(), departure.service_id.clone());
             let Some(platform) = departure.platform.clone() else {
                 if let Some(remembered) = self.seen.get_mut(&key) {
@@ -124,6 +132,7 @@ mod tests {
             planned_platform: None,
             rsid: None,
             calling_points: Vec::new(),
+            mode: None,
         }
     }
 
@@ -162,6 +171,30 @@ mod tests {
 
         assert_eq!(second_poll[0].platform, Some("6".to_string()));
         assert_eq!(second_poll[0].planned_platform, Some("6".to_string()));
+    }
+
+    #[test]
+    fn a_bus_or_ferry_row_never_enters_the_platform_history() {
+        let mut history = PlatformHistory::new();
+        let mut bus = departure("bus1", Some("A"));
+        bus.mode = Some(common::ServiceMode::Bus);
+        let mut ferry = departure("ferry1", Some("B"));
+        ferry.mode = Some(common::ServiceMode::Ferry);
+        let mut first_poll = vec![bus, ferry, departure("train1", Some("6"))];
+        history.apply("PAD", &mut first_poll, Instant::now());
+
+        assert_eq!(first_poll[0].planned_platform, None);
+        assert_eq!(first_poll[1].planned_platform, None);
+        assert_eq!(first_poll[2].planned_platform, Some("6".to_string()));
+        assert_eq!(history.seen.len(), 1, "only the train is remembered");
+
+        // A bus whose stop letter changes is not reported as a change.
+        let mut moved = departure("bus1", Some("C"));
+        moved.mode = Some(common::ServiceMode::Bus);
+        let mut second_poll = vec![moved];
+        history.apply("PAD", &mut second_poll, Instant::now());
+        assert_eq!(second_poll[0].planned_platform, None);
+        assert_eq!(history.seen.len(), 1);
     }
 
     #[test]
