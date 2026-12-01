@@ -1510,7 +1510,11 @@ async fn fetch_departures(
                 }
                 let board = schema::parse_board(&body)?;
                 return Ok(FetchedBoard {
-                    truncated_to: gaps::truncated_to(num_rows, board.service_count),
+                    truncated_to: gaps::truncated_to(
+                        config.num_rows,
+                        num_rows,
+                        board.service_count,
+                    ),
                     departures: board.departures,
                 });
             }
@@ -2088,7 +2092,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_board_is_labelled_truncated_only_when_it_reached_the_cap() {
+    async fn a_normal_size_board_is_never_labelled_even_at_the_cap() {
         let server = MockServer::start().await;
         for (crs, count) in [("UND", 2), ("AT_", 3), ("OVR", 4)] {
             Mock::given(method("GET"))
@@ -2107,11 +2111,17 @@ mod tests {
                 .expect("fetches");
             cap.push(board.truncated_to);
         }
-        assert_eq!(cap, [None, Some(3), Some(3)]);
+        assert_eq!(cap, [None, None, None]);
     }
 
     #[tokio::test]
     async fn a_fallback_board_is_judged_against_the_numrows_it_was_fetched_with() {
+        assert_eq!(fallback_cap(5).await, Some(5));
+        assert_eq!(fallback_cap(4).await, None);
+    }
+
+    /// Fetches PAD with `num_rows` 10, a 503, then a 5-row board of `count`.
+    async fn fallback_cap(count: usize) -> Option<u16> {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/GetDepBoardWithDetails/PAD"))
@@ -2123,7 +2133,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/GetDepBoardWithDetails/PAD"))
             .and(query_param("numRows", "5"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(board_of(5)))
+            .respond_with(ResponseTemplate::new(200).set_body_string(board_of(count)))
             .mount(&server)
             .await;
         let config = test_config(server.uri(), 10);
@@ -2135,7 +2145,7 @@ mod tests {
         )
         .await
         .expect("falls back");
-        assert_eq!(board.truncated_to, Some(5));
+        board.truncated_to
     }
 
     #[tokio::test]

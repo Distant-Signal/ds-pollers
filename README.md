@@ -36,11 +36,15 @@ deployed: an older writer drops `mode` and the rows would look like trains.
 ## Labelled board gaps (poller-ldbws)
 
 `poller-ldbws` no longer hides two gaps (DS-638; ds-core's
-docs/station-board-gaps.md). A board that reached its `numRows` cap (the
-configured `num_rows`, or the smaller value after a 5xx fallback) carries
-`truncated_to` on its `StationSample`: LDBWS gives no sign that more services
-existed, so a board of exactly the cap is flagged too (a false positive costs
-a note, never a hidden gap). A station whose fetch failed after the poller's
+docs/station-board-gaps.md). A board fetched with a smaller `numRows` after a 5xx fallback retry (10, 5, 2,
+then 1) that reached that reduced cap carries `truncated_to` (the cap used) on
+its `StationSample`: LDBWS gives no sign that more services existed, so a
+fallback board of exactly the cap is flagged too (a false positive costs a
+note). A board fetched at the normal configured `num_rows` is never labelled,
+even when it holds exactly that many services. The ingest-writer upsert writes
+`truncated_to` on every sample, so a later full-size board clears the label
+by itself (about one poll rotation, roughly 2 minutes at the live cadence,
+after a fixed image runs); no data cleanup is needed. A station whose fetch failed after the poller's
 retries is sent as a `StationSampleFailure` (schema
 `station-sample-failures/1`, on the same station-samples stream) instead of
 being skipped silently, with a reason: `timeout`, `network` (connect or
