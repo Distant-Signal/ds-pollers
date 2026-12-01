@@ -1,5 +1,6 @@
-//! Labelled board gaps (DS-638): a board cut at its `numRows` cap carries
-//! `StationSample.truncated_to`, and a station whose fetch failed sends a
+//! Labelled board gaps (DS-638): a board fetched with a smaller `numRows`
+//! after a fallback retry, and cut at that cap, carries
+//! `StationSample.truncated_to` (a normal-size board never does), and a station whose fetch failed sends a
 //! `StationSampleFailure` (`station-sample-failures/1`) instead of being
 //! skipped silently. Both ride the station-samples stream (`sink.rs`).
 
@@ -41,18 +42,26 @@ pub(crate) fn record_emitted(reasons: impl IntoIterator<Item = StationFetchFailu
 }
 
 /// The `truncated_to` of a board fetched with `num_rows` that carried
-/// `service_count` services: `Some(num_rows)` when the board reached its
-/// cap, so services past it may have been dropped by LDBWS, else `None`.
+/// `service_count` services, when `configured_rows` is the poller's normal
+/// `numRows`.
 ///
-/// LDBWS answers with at most `numRows` services, and says nothing about
-/// whether more existed, so a board of exactly `num_rows` cannot be told from
-/// a cut one: that case is flagged (a false positive, which only costs a
-/// note), never the reverse. `num_rows` is the value the successful request
-/// used, which is below the configured one after a 5xx fallback. Buses and
-/// ferries count toward the cap too, so a cap hit by trains alone is still
-/// caught whichever list LDBWS applies it to.
-pub(crate) fn truncated_to(num_rows: u32, service_count: usize) -> Option<u16> {
-    if num_rows == 0 || service_count < usize::try_from(num_rows).unwrap_or(usize::MAX) {
+/// Only a fallback board is ever labelled: after a 5xx the poller retried with
+/// a smaller `num_rows` (10 -> 5 -> 2 -> 1), and if that board reached the
+/// reduced cap, services past it may have been dropped, so it is
+/// `Some(num_rows)`. A board fetched at the normal size is never labelled, even
+/// when it holds exactly `configured_rows` services: that is a full board, the
+/// size the product shows. LDBWS says nothing about whether more existed, so a
+/// fallback board of exactly the cap is flagged too (a false positive costs a
+/// note). Buses and ferries count toward the cap too.
+pub(crate) fn truncated_to(
+    configured_rows: u32,
+    num_rows: u32,
+    service_count: usize,
+) -> Option<u16> {
+    if num_rows == 0
+        || num_rows >= configured_rows
+        || service_count < usize::try_from(num_rows).unwrap_or(usize::MAX)
+    {
         return None;
     }
     Some(u16::try_from(num_rows).unwrap_or(u16::MAX))
@@ -116,26 +125,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_board_under_its_cap_is_complete() {
-        assert_eq!(truncated_to(10, 9), None);
-        assert_eq!(truncated_to(10, 0), None);
+    fn a_normal_size_board_is_never_labelled() {
+        assert_eq!(truncated_to(10, 10, 0), None);
+        assert_eq!(truncated_to(10, 10, 9), None);
+        assert_eq!(truncated_to(10, 10, 10), None);
+        assert_eq!(truncated_to(10, 10, 11), None);
     }
 
     #[test]
-    fn a_board_at_its_cap_is_flagged_even_if_it_happens_to_be_complete() {
-        assert_eq!(truncated_to(10, 10), Some(10));
-        assert_eq!(truncated_to(1, 1), Some(1));
+    fn a_fallback_board_at_or_over_its_cap_is_labelled() {
+        assert_eq!(truncated_to(10, 5, 5), Some(5));
+        assert_eq!(truncated_to(10, 5, 7), Some(5));
+        assert_eq!(truncated_to(10, 2, 2), Some(2));
+        assert_eq!(truncated_to(10, 1, 1), Some(1));
     }
 
     #[test]
-    fn a_board_over_its_cap_is_flagged() {
-        assert_eq!(truncated_to(10, 11), Some(10));
-    }
-
-    #[test]
-    fn a_fallback_cap_is_the_one_reported() {
-        assert_eq!(truncated_to(5, 5), Some(5));
-        assert_eq!(truncated_to(5, 3), None);
+    fn a_fallback_board_under_its_cap_is_complete() {
+        assert_eq!(truncated_to(10, 5, 4), None);
+        assert_eq!(truncated_to(10, 5, 0), None);
+        assert_eq!(truncated_to(10, 2, 1), None);
+        assert_eq!(truncated_to(10, 1, 0), None);
     }
 
     #[test]
