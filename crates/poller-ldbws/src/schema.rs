@@ -9,7 +9,7 @@
 //! handled in `config.rs` (as are the request-volume knobs), not here.
 
 use anyhow::Result;
-use common::StationDeparture;
+use common::{ServiceMode, StationDeparture};
 use serde::{Deserialize, Deserializer};
 
 /// Reads JSON `null` as the type's default, as a missing key already is
@@ -32,7 +32,14 @@ struct RdmStationBoard {
         rename = "trainServices",
         deserialize_with = "null_as_default"
     )]
-    train_services: Vec<RdmServiceItem>,
+    trains: Vec<RdmServiceItem>,
+    /// Replacement bus services. Kept as raw JSON so that a `null`, a value
+    /// of the wrong shape or one odd item can never fail the whole board:
+    /// [`other_mode_items`] decodes it item by item.
+    #[serde(default, rename = "busServices")]
+    buses: serde_json::Value,
+    #[serde(default, rename = "ferryServices")]
+    ferries: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -225,52 +232,95 @@ fn extract_calling_points(service: &RdmServiceItem) -> Vec<common::BoardCallingP
     out
 }
 
+/// Decodes a `busServices` or `ferryServices` value into service items,
+/// one at a time. `null`, an absent key or a value that is not an array is
+/// an empty list; an item that does not fit the service shape (no
+/// `serviceID`, `std` or `etd`, or a field of the wrong type) is logged and
+/// left out, so the rest of the board is kept. Unknown fields are ignored.
+fn other_mode_items(value: &serde_json::Value, kind: &str) -> Vec<RdmServiceItem> {
+    let serde_json::Value::Array(items) = value else {
+        if !value.is_null() {
+            tracing::warn!(kind, "service list is not an array, ignoring it");
+        }
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match serde_json::from_value::<RdmServiceItem>(item.clone()) {
+            Ok(service) => Some(service),
+            Err(error) => {
+                tracing::warn!(kind, %error, "service does not fit the board item shape, skipping");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Maps one service item to a departure, `None` (logged) when it has no
+/// destination. `mode` is `None` for a train and carried through for a bus
+/// or ferry. The same field mapping serves all three.
+fn to_departure(service: &RdmServiceItem, mode: Option<ServiceMode>) -> Option<StationDeparture> {
+    let Some(destination) = service.destination.first() else {
+        tracing::warn!(service_id = %service.service_id, "service has no destination, skipping");
+        return None;
+    };
+
+    Some(StationDeparture {
+        service_id: service.service_id.clone(),
+        operator: service.operator_code.clone().unwrap_or_default(),
+        destination_crs: destination.crs.clone(),
+        scheduled: service.std.clone(),
+        estimated: service.etd.clone(),
+        is_cancelled: service.is_cancelled,
+        delay_minutes: compute_delay_minutes(&service.std, &service.etd),
+        cancel_reason: service.cancel_reason.clone(),
+        delay_reason: service.delay_reason.clone(),
+        headcode: None,
+        skipped_stations: extract_skipped_stations(service),
+        platform: service.platform.clone(),
+        // See `StationDeparture.planned_platform`'s own doc
+        // comment -- this single-poll parse has no history to draw
+        // a "planned" value from; `platform_history::PlatformHistory`
+        // fills this in afterwards, once per polled station, from
+        // this process's own memory of earlier polls.
+        planned_platform: None,
+        rsid: service
+            .rsid
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+        calling_points: extract_calling_points(service),
+        mode,
+    })
+}
+
 /// Maps one RDM `GetDepBoardWithDetails` JSON response body into the
-/// `StationDeparture`s for that station. Only `trainServices` are sampled
-/// (see the implementation plan's Global Constraints). A service missing a
+/// `StationDeparture`s for that station: the `trainServices` first, in board
+/// order and with no `mode`, then the `busServices` (`mode: bus`) and the
+/// `ferryServices` (`mode: ferry`), each in board order. A service missing a
 /// destination is skipped (logged, not fabricated) rather than guessing a
 /// CRS. `headcode` is always `None`: confirmed absent from this API's
 /// schema entirely.
 pub(crate) fn parse_departures(json: &str) -> Result<Vec<StationDeparture>> {
     let board: RdmStationBoard = serde_json::from_str(json)?;
+    let buses = other_mode_items(&board.buses, "bus");
+    let ferries = other_mode_items(&board.ferries, "ferry");
 
     Ok(board
-        .train_services
+        .trains
         .iter()
-        .filter_map(|service| {
-            let Some(destination) = service.destination.first() else {
-                tracing::warn!(service_id = %service.service_id, "service has no destination, skipping");
-                return None;
-            };
-
-            Some(StationDeparture {
-                service_id: service.service_id.clone(),
-                operator: service.operator_code.clone().unwrap_or_default(),
-                destination_crs: destination.crs.clone(),
-                scheduled: service.std.clone(),
-                estimated: service.etd.clone(),
-                is_cancelled: service.is_cancelled,
-                delay_minutes: compute_delay_minutes(&service.std, &service.etd),
-                cancel_reason: service.cancel_reason.clone(),
-                delay_reason: service.delay_reason.clone(),
-                headcode: None,
-                skipped_stations: extract_skipped_stations(service),
-                platform: service.platform.clone(),
-                // See `StationDeparture.planned_platform`'s own doc
-                // comment -- this single-poll parse has no history to draw
-                // a "planned" value from; `platform_history::PlatformHistory`
-                // fills this in afterwards, once per polled station, from
-                // this process's own memory of earlier polls.
-                planned_platform: None,
-                rsid: service
-                    .rsid
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|r| !r.is_empty())
-                    .map(str::to_string),
-                calling_points: extract_calling_points(service),
-            })
-        })
+        .filter_map(|service| to_departure(service, None))
+        .chain(
+            buses
+                .iter()
+                .filter_map(|service| to_departure(service, Some(ServiceMode::Bus))),
+        )
+        .chain(
+            ferries
+                .iter()
+                .filter_map(|service| to_departure(service, Some(ServiceMode::Ferry))),
+        )
         .collect())
 }
 
@@ -868,5 +918,130 @@ mod tests {
         assert_eq!(arrivals.len(), 1);
         assert_eq!(arrivals[0].origin_crs, None);
         assert!(!arrivals[0].is_cancelled);
+    }
+
+    const MIXED_BOARD: &str = r#"
+        {
+            "trainServices": [
+                {"serviceID": "t1", "operatorCode": "GW", "destination": [{"crs": "RDG"}],
+                 "std": "10:00", "etd": "10:05", "platform": "6", "rsid": "GW123400"}
+            ],
+            "busServices": [
+                {"serviceID": "b1", "operatorCode": "RB", "destination": [{"crs": "OXF"}],
+                 "std": "09:50", "etd": "Delayed", "platform": "A", "rsid": " RB000100 ",
+                 "delayReason": "Roads are busy", "isCancelled": false, "serviceType": "bus",
+                 "subsequentCallingPoints": [
+                    {"callingPoint": [{"crs": "DID", "st": "10:10", "isCancelled": true}]}
+                 ]},
+                {"serviceID": "b2", "operatorCode": "RB", "destination": [{"crs": "SWI"}],
+                 "std": "10:20", "etd": "Cancelled", "isCancelled": true,
+                 "cancelReason": "No bus available"}
+            ],
+            "ferryServices": [
+                {"serviceID": "f1", "destination": [{"crs": "RYD"}],
+                 "std": "10:30", "etd": "10:40"}
+            ]
+        }
+    "#;
+
+    fn json_of(departure: &StationDeparture) -> serde_json::Value {
+        serde_json::to_value(departure).expect("serialises")
+    }
+
+    #[test]
+    fn a_mixed_board_keeps_trains_first_then_buses_then_ferries_with_their_mode() {
+        let departures = parse_departures(MIXED_BOARD).expect("parses");
+        let ids: Vec<&str> = departures.iter().map(|d| d.service_id.as_str()).collect();
+        assert_eq!(ids, ["t1", "b1", "b2", "f1"]);
+
+        // A train serialises with no `mode` key at all.
+        assert_eq!(departures[0].mode, None);
+        assert!(json_of(&departures[0]).get("mode").is_none());
+
+        assert_eq!(json_of(&departures[1])["mode"], "bus");
+        assert_eq!(json_of(&departures[2])["mode"], "bus");
+        assert_eq!(json_of(&departures[3])["mode"], "ferry");
+
+        let bus = &departures[1];
+        assert_eq!(bus.operator, "RB");
+        assert_eq!(bus.destination_crs, "OXF");
+        assert_eq!(bus.scheduled, "09:50");
+        assert_eq!(bus.estimated, "Delayed");
+        assert_eq!(bus.delay_minutes, 0);
+        assert_eq!(bus.platform.as_deref(), Some("A"));
+        assert_eq!(bus.planned_platform, None);
+        assert_eq!(bus.rsid.as_deref(), Some("RB000100"));
+        assert_eq!(bus.delay_reason.as_deref(), Some("Roads are busy"));
+        assert_eq!(bus.skipped_stations, ["DID"]);
+        assert_eq!(bus.calling_points.len(), 1);
+        assert_eq!(bus.headcode, None);
+
+        assert!(departures[2].is_cancelled);
+        assert_eq!(
+            departures[2].cancel_reason.as_deref(),
+            Some("No bus available")
+        );
+        // No operator code: kept with an empty operator, as for a train.
+        assert_eq!(departures[3].operator, "");
+        assert_eq!(departures[3].delay_minutes, 10);
+    }
+
+    #[test]
+    fn a_bus_without_optional_fields_is_kept() {
+        let json = r#"{"busServices": [
+            {"serviceID": "b", "destination": [{"crs": "OXF"}], "std": "10:00", "etd": "On time"}
+        ]}"#;
+        let departures = parse_departures(json).expect("parses");
+        assert_eq!(departures.len(), 1);
+        let bus = &departures[0];
+        assert_eq!(bus.mode, Some(ServiceMode::Bus));
+        assert_eq!(bus.operator, "");
+        assert_eq!(bus.platform, None);
+        assert_eq!(bus.rsid, None);
+        assert_eq!(bus.cancel_reason, None);
+        assert_eq!(bus.calling_points, []);
+    }
+
+    #[test]
+    fn an_empty_or_null_or_absent_bus_and_ferry_list_is_nothing() {
+        for json in [
+            r#"{"trainServices": [], "busServices": [], "ferryServices": []}"#,
+            r#"{"trainServices": [], "busServices": null, "ferryServices": null}"#,
+            r#"{"trainServices": null}"#,
+            r#"{"busServices": "none", "ferryServices": {"a": 1}}"#,
+        ] {
+            assert!(parse_departures(json).expect("parses").is_empty(), "{json}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_and_one_odd_bus_do_not_fail_the_board() {
+        let json = r#"{
+            "newTopLevel": 1,
+            "trainServices": [
+                {"serviceID": "t", "destination": [{"crs": "RDG"}], "std": "10:00", "etd": "On time"}
+            ],
+            "busServices": [
+                {"serviceID": "ok", "destination": [{"crs": "OXF"}], "std": "10:00",
+                 "etd": "On time", "somethingNew": {"x": [1, 2]}},
+                {"serviceID": "no-times", "destination": [{"crs": "OXF"}]},
+                {"serviceID": "bad-type", "destination": 7, "std": "10:00", "etd": "10:00"},
+                {"serviceID": "no-destination", "destination": null, "std": "10:00", "etd": "10:00"},
+                "not an object",
+                null
+            ]
+        }"#;
+        let departures = parse_departures(json).expect("the board must still parse");
+        let ids: Vec<&str> = departures.iter().map(|d| d.service_id.as_str()).collect();
+        assert_eq!(ids, ["t", "ok"]);
+    }
+
+    #[test]
+    fn bus_and_ferry_rows_do_not_touch_the_arrival_board() {
+        let arrivals = parse_arrivals(
+            r#"{"trainServices": [], "busServices": [{"serviceID": "b", "sta": "10:00"}]}"#,
+        )
+        .expect("arrivals");
+        assert_eq!(arrivals, []);
     }
 }
