@@ -33,6 +33,24 @@ failing the board. The platform history ignores them, and the consumers
 (ingest-writer, the aggregator, the api) must be live before this image is
 deployed: an older writer drops `mode` and the rows would look like trains.
 
+## Labelled board gaps (poller-ldbws)
+
+`poller-ldbws` no longer hides two gaps (DS-638; ds-core's
+docs/station-board-gaps.md). A board that reached its `numRows` cap (the
+configured `num_rows`, or the smaller value after a 5xx fallback) carries
+`truncated_to` on its `StationSample`: LDBWS gives no sign that more services
+existed, so a board of exactly the cap is flagged too (a false positive costs
+a note, never a hidden gap). A station whose fetch failed after the poller's
+retries is sent as a `StationSampleFailure` (schema
+`station-sample-failures/1`, on the same station-samples stream) instead of
+being skipped silently, with a reason: `timeout`, `network` (connect or
+transport), `rate_limited` (HTTP 429), `upstream_error` (5xx) or `other`.
+Markers go in their own snapshot after the samples were delivered, never fail
+or hold the cycle, and are dropped with a warning if Redis will not take them
+within 5 s. An invalid CRS gets no marker (it is flagged by
+`ldbws_invalid_crs_station`). Counter `ldbws_station_failures_emitted_total{reason}`.
+ingest-writer and the api must be on ds-core 0.22.0 first.
+
 ## ds-core
 
 The shared crates (`common`, `ds-runtime`, `health-http`, `ingest-stream`, `ds-store`, `ds-lines`) come from
