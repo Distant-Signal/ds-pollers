@@ -70,6 +70,9 @@ pub(crate) struct Rotation {
     /// Whether the stalest station was last reported older than the
     /// aggregator's limit, so only changes are logged.
     stale: bool,
+    /// The station currently flagged in `ldbws_stalest_station_info`, so
+    /// the series it leaves behind can be set back to 0.
+    stalest_flagged: Option<String>,
 }
 
 /// One full pass over the station list, as reported by
@@ -95,6 +98,7 @@ impl Rotation {
             lap_cycles: 0,
             lap_began: now,
             stale: false,
+            stalest_flagged: None,
         }
     }
 
@@ -263,15 +267,39 @@ impl Rotation {
     /// a catalogue error with their own metric and alert, not staleness.
     /// `Duration::ZERO` for an empty list.
     pub(crate) fn stalest_age(&self, stations: &[String], now: Instant) -> Duration {
-        stations
+        self.stalest_station(stations, now)
+            .map_or(Duration::ZERO, |(_, age)| age)
+    }
+
+    /// The station [`Rotation::stalest_age`] measures, with its age; the
+    /// first in list order on a tie. `None` for an empty list.
+    pub(crate) fn stalest_station<'a>(
+        &self,
+        stations: &'a [String],
+        now: Instant,
+    ) -> Option<(&'a str, Duration)> {
+        let mut stalest: Option<(&str, Duration)> = None;
+        for crs in stations
             .iter()
             .filter(|crs| !self.invalid.contains_key(*crs))
-            .map(|crs| {
-                let since = self.last_sampled.get(crs).copied().unwrap_or(self.started);
-                now.saturating_duration_since(since)
-            })
-            .max()
-            .unwrap_or(Duration::ZERO)
+        {
+            let since = self.last_sampled.get(crs).copied().unwrap_or(self.started);
+            let age = now.saturating_duration_since(since);
+            if stalest.is_none_or(|(_, best)| age > best) {
+                stalest = Some((crs.as_str(), age));
+            }
+        }
+        stalest
+    }
+
+    /// Records which station `ldbws_stalest_station_info` now flags
+    /// (`None`: none). Returns the previously flagged station when it was
+    /// a different one, whose series the caller sets back to 0.
+    pub(crate) fn flag_stalest(&mut self, now_flagged: Option<&str>) -> Option<String> {
+        if self.stalest_flagged.as_deref() == now_flagged {
+            return None;
+        }
+        std::mem::replace(&mut self.stalest_flagged, now_flagged.map(str::to_string))
     }
 }
 
@@ -428,6 +456,40 @@ mod tests {
         let reordered = rotation.order(&all, 60, 60);
         assert!(reordered[0] > next || reordered[0] == all[0]);
         assert_eq!(reordered.len(), 9);
+    }
+
+    #[test]
+    fn the_stalest_station_is_named_and_the_flag_moves_with_it() {
+        let started = Instant::now();
+        let mut rotation = Rotation::new(started);
+        let all = stations(3);
+        rotation.finish_cycle(
+            &all,
+            2,
+            [all[0].as_str(), all[2].as_str()],
+            started + Duration::from_secs(50),
+        );
+        let now = started + Duration::from_secs(100);
+        // all[1] was never sampled: stale since process start.
+        assert_eq!(
+            rotation.stalest_station(&all, now),
+            Some((all[1].as_str(), Duration::from_secs(100)))
+        );
+        assert_eq!(rotation.flag_stalest(Some(&all[1])), None);
+        assert_eq!(rotation.flag_stalest(Some(&all[1])), None, "unchanged");
+        // It recovers; all[0] and all[2] tie at 50s and the first wins.
+        rotation.finish_cycle(
+            &all,
+            1,
+            [all[1].as_str()],
+            started + Duration::from_secs(90),
+        );
+        let (stalest, age) = rotation.stalest_station(&all, now).unwrap();
+        assert_eq!((stalest, age), (all[0].as_str(), Duration::from_secs(50)));
+        assert_eq!(rotation.flag_stalest(Some(stalest)), Some(all[1].clone()));
+        assert_eq!(rotation.flag_stalest(None), Some(all[0].clone()));
+        assert_eq!(rotation.flag_stalest(None), None);
+        assert_eq!(rotation.stalest_station(&[], now), None);
     }
 
     #[test]

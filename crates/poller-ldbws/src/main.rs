@@ -469,6 +469,7 @@ async fn poll_once(
     };
     let stalest = rotation.stalest_age(&ordered, now);
     record_cycle_metrics(ordered.len(), completed, sampled, stalest);
+    record_stalest_station(rotation, &ordered, now);
     record_rotation_progress(rotation, polled.len(), progressed, stalest, now);
     result?;
     // Nothing fetched although requests were made: an upstream outage (or
@@ -613,6 +614,41 @@ fn record_cycle_metrics(total: usize, completed: usize, sampled: usize, stalest:
         "ldbws_stalest_station_age_seconds"
     ))
     .set(stalest.as_secs_f64());
+}
+
+/// A station is only named in `ldbws_stalest_station_info` once unsampled
+/// this long: a healthy rotation keeps every age within a few minutes, and
+/// naming whichever station is momentarily oldest would leave a 0 series
+/// behind for most of the list.
+const STALEST_INFO_MIN_AGE: Duration = Duration::from_secs(300);
+
+/// `ldbws_stalest_station_info{crs}`: 1 for the station behind
+/// `ldbws_stalest_station_age_seconds` while it has gone unsampled for
+/// [`STALEST_INFO_MIN_AGE`], so an alert on the age can say which station.
+/// At most one series is 1; the one it moved off (or the station
+/// recovering) is set to 0, so only stations that were ever the stalest
+/// get a series, a handful rather than the ~560 sampled. The `crs` label is
+/// an exception to this crate's no-per-station-labels rule for that reason
+/// (see also `set_invalid_crs_gauge`).
+fn record_stalest_station(rotation: &mut Rotation, stations: &[String], now: std::time::Instant) {
+    let stalest = rotation
+        .stalest_station(stations, now)
+        .filter(|(_, age)| *age >= STALEST_INFO_MIN_AGE)
+        .map(|(crs, _)| crs);
+    if let Some(previous) = rotation.flag_stalest(stalest) {
+        set_stalest_info_gauge(&previous, false);
+    }
+    if let Some(crs) = stalest {
+        set_stalest_info_gauge(crs, true);
+    }
+}
+
+fn set_stalest_info_gauge(crs: &str, stalest: bool) {
+    metrics::gauge!(
+        ds_runtime::metrics::metric_name("ldbws_stalest_station_info"),
+        "crs" => crs.to_string()
+    )
+    .set(if stalest { 1.0 } else { 0.0 });
 }
 
 /// The aggregator's [`common::STATION_SAMPLE_MAX_AGE_MINUTES`], the age at
@@ -2648,6 +2684,67 @@ mod tests {
                 .render()
                 .contains(r#"distant_signal_ldbws_invalid_crs_station{crs="ANV"} 0"#)
         );
+    }
+
+    /// `ldbws_stalest_station_info` is 1 for exactly the stalest station,
+    /// moves with it (the old series goes to 0), and is not set while every
+    /// station is fresh.
+    #[test]
+    fn the_stalest_station_info_gauge_follows_the_stalest_station() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let started = std::time::Instant::now();
+        let mut rotation = Rotation::new(started);
+        let all: Vec<String> = ["AAA", "BBB", "CCC"].map(String::from).to_vec();
+        let info = |crs: &str, value: u8| {
+            format!(r#"distant_signal_ldbws_stalest_station_info{{crs="{crs}"}} {value}"#)
+        };
+        let ones = |rendered: &str| {
+            rendered
+                .lines()
+                .filter(|l| {
+                    l.starts_with("distant_signal_ldbws_stalest_station_info") && l.ends_with(" 1")
+                })
+                .count()
+        };
+
+        metrics::with_local_recorder(&recorder, || {
+            // Fresh: nothing is named.
+            let now = started + Duration::from_secs(60);
+            record_stalest_station(&mut rotation, &all, now);
+        });
+        assert!(!handle.render().contains("stalest_station_info"));
+
+        // PUL-style outage: AAA and CCC keep sampling, BBB never does.
+        let late = started + Duration::from_secs(1000);
+        rotation.finish_cycle(&all, 2, ["AAA", "CCC"], late);
+        metrics::with_local_recorder(&recorder, || {
+            record_stalest_station(&mut rotation, &all, late);
+        });
+        let rendered = handle.render();
+        assert!(rendered.contains(&info("BBB", 1)), "{rendered}");
+        assert_eq!(ones(&rendered), 1, "{rendered}");
+
+        // BBB recovers; CCC is now the oldest past the floor.
+        let later = late + Duration::from_secs(400);
+        rotation.finish_cycle(&all, 2, ["AAA", "BBB"], later);
+        metrics::with_local_recorder(&recorder, || {
+            record_stalest_station(&mut rotation, &all, later);
+        });
+        let rendered = handle.render();
+        assert!(rendered.contains(&info("BBB", 0)), "{rendered}");
+        assert!(rendered.contains(&info("CCC", 1)), "{rendered}");
+        assert_eq!(ones(&rendered), 1, "{rendered}");
+
+        // Everything recovers: the last series is cleared, none is 1.
+        let end = later + Duration::from_secs(60);
+        rotation.finish_cycle(&all, 3, ["AAA", "BBB", "CCC"], end);
+        metrics::with_local_recorder(&recorder, || {
+            record_stalest_station(&mut rotation, &all, end);
+        });
+        let rendered = handle.render();
+        assert!(rendered.contains(&info("CCC", 0)), "{rendered}");
+        assert_eq!(ones(&rendered), 0, "{rendered}");
     }
 
     /// A full pass is exported once it completes; cycles in between leave

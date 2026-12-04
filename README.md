@@ -53,6 +53,10 @@ Markers go in their own snapshot after the samples were delivered, never fail
 or hold the cycle, and are dropped with a warning if Redis will not take them
 within 5 s. An invalid CRS gets no marker (it is flagged by
 `ldbws_invalid_crs_station`). Counter `ldbws_station_failures_emitted_total{reason}`.
+Gauge `ldbws_stalest_station_info{crs}` is 1 for the station behind
+`ldbws_stalest_station_age_seconds` once it has gone unsampled for 5 minutes
+(so the stale alert can name it), and 0 for stations that were once flagged and
+recovered; never more than one series is 1.
 ingest-writer and the api must be on ds-core 0.22.0 first.
 
 ## ds-core
