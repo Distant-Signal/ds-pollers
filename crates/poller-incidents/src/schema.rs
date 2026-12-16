@@ -197,8 +197,9 @@ struct RepeatedElements<T> {
 /// truncated just after a complete element would otherwise read as a
 /// valid, merely shorter, document. A document with no wrapper at all
 /// never counts as closed (conservative: it is not the feed's shape), and
-/// neither does one whose root is not `root_name` (compared by local name,
-/// so a namespace prefix is fine): a well-formed error document from a
+/// neither does one whose root is not `root_name` (compared by full name,
+/// as `tag_name` is; a default `xmlns` attribute is fine, a prefix is not),
+/// or with more than one top-level element: a well-formed error document from a
 /// proxy or gateway with a 2xx status would otherwise read as a whole,
 /// empty feed. Such a document with no `{tag_name}` element at all is an
 /// error, not an empty snapshot.
@@ -226,9 +227,13 @@ fn parse_repeated_elements<T: serde::de::DeserializeOwned>(
     // Top-level (depth 0) elements other than `tag_name`: whether one was
     // the expected root, and whether any was something else.
     let mut root_seen = false;
+    let mut second_root = false;
     let mut foreign_root: Option<String> = None;
+    // Full name, like `tag_name`: a prefixed root (`<ns:Incidents>`) is not
+    // the feed, as its `PtIncident` children would not match either.
     let mut note_top_level = |name: quick_xml::name::QName<'_>| {
-        if name.local_name().as_ref() == root_name.as_bytes() {
+        if name.as_ref() == root_name.as_bytes() {
+            second_root = root_seen;
             root_seen = true;
         } else if foreign_root.is_none() {
             foreign_root = Some(String::from_utf8_lossy(name.as_ref()).into_owned());
@@ -283,7 +288,7 @@ fn parse_repeated_elements<T: serde::de::DeserializeOwned>(
         }
     }
 
-    if depth > 0 || foreign_root.is_some() || !root_seen {
+    if depth > 0 || foreign_root.is_some() || second_root || !root_seen {
         parsed.document_closed = false;
     }
     if let Some(found) = foreign_root
@@ -568,14 +573,37 @@ mod tests {
     }
 
     #[test]
-    fn a_namespaced_or_attributed_root_is_the_feed() {
+    fn a_default_namespace_or_attributed_root_is_the_feed() {
         for xml in [
             "<Incidents xmlns=\"http://example.invalid/ns\"/>",
-            "<ns:Incidents xmlns:ns=\"http://example.invalid/ns\"></ns:Incidents>",
+            "<Incidents xmlns=\"http://example.invalid/ns\" version=\"1\"></Incidents>",
         ] {
             let parsed = parse_incidents(xml).expect(xml);
             assert!(parsed.complete(), "{xml}");
         }
+    }
+
+    #[test]
+    fn a_prefixed_root_is_not_the_feed() {
+        // Its prefixed `PtIncident`s would not be picked up either, so this
+        // must not read as a complete empty snapshot.
+        for xml in [
+            "<ns:Incidents xmlns:ns=\"http://example.invalid/ns\"></ns:Incidents>",
+            "<ns:Incidents xmlns:ns=\"u\"><ns:PtIncident><IncidentNumber>1</IncidentNumber></ns:PtIncident></ns:Incidents>",
+        ] {
+            let err = parse_incidents(xml).expect_err(xml);
+            assert!(
+                err.to_string().contains("expected <Incidents>"),
+                "{xml}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_root_is_incomplete() {
+        let parsed = parse_incidents("<Incidents/><Incidents/>").expect("parses");
+        assert!(parsed.incidents.is_empty());
+        assert!(!parsed.complete());
     }
 
     #[test]
