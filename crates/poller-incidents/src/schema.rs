@@ -123,7 +123,8 @@ impl From<&PtIncident> for IncidentMessage {
 /// isolation `poller-ldbws` already does for its own batch of stations.
 /// The skips are counted, so the snapshot can say it is incomplete.
 pub(crate) fn parse_incidents(xml: &str) -> Result<ParsedIncidents> {
-    let parsed: RepeatedElements<PtIncident> = parse_repeated_elements(xml, "PtIncident")?;
+    let parsed: RepeatedElements<PtIncident> =
+        parse_repeated_elements(xml, "PtIncident", "Incidents")?;
     Ok(ParsedIncidents {
         incidents: parsed.items.iter().map(IncidentMessage::from).collect(),
         skipped: parsed.skipped,
@@ -167,7 +168,9 @@ struct RepeatedElements<T> {
     items: Vec<T>,
     /// Elements that were well-formed XML but did not deserialize as `T`.
     skipped: u64,
-    /// A wrapping root element was opened and closed again before EOF.
+    /// The expected root element (`root_name`) was opened and closed again
+    /// before EOF, with no other root element beside it. Any other root
+    /// (an HTML or XML error document, a gateway page) never counts.
     document_closed: bool,
 }
 
@@ -193,7 +196,13 @@ struct RepeatedElements<T> {
 /// whether the wrapping root element (`<Incidents>`) was closed: a body
 /// truncated just after a complete element would otherwise read as a
 /// valid, merely shorter, document. A document with no wrapper at all
-/// never counts as closed (conservative: it is not the feed's shape).
+/// never counts as closed (conservative: it is not the feed's shape), and
+/// neither does one whose root is not `root_name` (compared by full name,
+/// as `tag_name` is; a default `xmlns` attribute is fine, a prefix is not),
+/// or with more than one top-level element: a well-formed error document from a
+/// proxy or gateway with a 2xx status would otherwise read as a whole,
+/// empty feed. Such a document with no `{tag_name}` element at all is an
+/// error, not an empty snapshot.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "byte offsets into an in-memory document fit in usize"
@@ -201,6 +210,7 @@ struct RepeatedElements<T> {
 fn parse_repeated_elements<T: serde::de::DeserializeOwned>(
     xml: &str,
     tag_name: &str,
+    root_name: &str,
 ) -> Result<RepeatedElements<T>> {
     use quick_xml::events::Event;
     use quick_xml::reader::Reader;
@@ -214,6 +224,21 @@ fn parse_repeated_elements<T: serde::de::DeserializeOwned>(
         document_closed: false,
     };
     let mut depth: u32 = 0;
+    // Top-level (depth 0) elements other than `tag_name`: whether one was
+    // the expected root, and whether any was something else.
+    let mut root_seen = false;
+    let mut second_root = false;
+    let mut foreign_root: Option<String> = None;
+    // Full name, like `tag_name`: a prefixed root (`<ns:Incidents>`) is not
+    // the feed, as its `PtIncident` children would not match either.
+    let mut note_top_level = |name: quick_xml::name::QName<'_>| {
+        if name.as_ref() == root_name.as_bytes() {
+            second_root = root_seen;
+            root_seen = true;
+        } else if foreign_root.is_none() {
+            foreign_root = Some(String::from_utf8_lossy(name.as_ref()).into_owned());
+        }
+    };
 
     loop {
         let start_pos = reader.buffer_position() as usize;
@@ -242,7 +267,12 @@ fn parse_repeated_elements<T: serde::de::DeserializeOwned>(
                 let end_pos = reader.buffer_position() as usize;
                 deserialize_fragment_or_warn(&mut parsed, &xml[start_pos..end_pos], tag_name);
             }
-            Event::Start(_) => depth += 1,
+            Event::Start(e) => {
+                if depth == 0 {
+                    note_top_level(e.name());
+                }
+                depth += 1;
+            }
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
@@ -250,13 +280,25 @@ fn parse_repeated_elements<T: serde::de::DeserializeOwned>(
                 }
             }
             // A self-closing root (`<Incidents/>`): an empty, but whole, feed.
-            Event::Empty(_) if depth == 0 => parsed.document_closed = true,
+            Event::Empty(e) if depth == 0 => {
+                note_top_level(e.name());
+                parsed.document_closed = true;
+            }
             _ => {}
         }
     }
 
-    if depth > 0 {
+    if depth > 0 || foreign_root.is_some() || second_root || !root_seen {
         parsed.document_closed = false;
+    }
+    if let Some(found) = foreign_root
+        && !root_seen
+        && parsed.items.is_empty()
+        && parsed.skipped == 0
+    {
+        return Err(anyhow::anyhow!(
+            "unexpected document: root element <{found}>, expected <{root_name}>"
+        ));
     }
     Ok(parsed)
 }
@@ -503,6 +545,72 @@ mod tests {
             assert!(parsed.incidents.is_empty(), "{xml}");
             assert!(parsed.complete(), "{xml}");
         }
+    }
+
+    #[test]
+    fn a_well_formed_document_with_another_root_is_never_a_snapshot() {
+        // A 2xx gateway or error page that happens to be XML: neither a
+        // complete empty feed nor an incomplete one, an error.
+        for xml in [
+            "<Error>upstream unavailable</Error>",
+            "<Error/>",
+            "<?xml version=\"1.0\"?><html><body>502</body></html>",
+            "<Error><Incidents/></Error>",
+        ] {
+            let err = parse_incidents(xml).expect_err(xml);
+            assert!(
+                err.to_string().contains("expected <Incidents>"),
+                "{xml}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_root_beside_the_feed_makes_it_incomplete() {
+        let parsed = parse_incidents("<Incidents/><Error/>").expect("parses");
+        assert!(parsed.incidents.is_empty());
+        assert!(!parsed.complete());
+    }
+
+    #[test]
+    fn a_default_namespace_or_attributed_root_is_the_feed() {
+        for xml in [
+            "<Incidents xmlns=\"http://example.invalid/ns\"/>",
+            "<Incidents xmlns=\"http://example.invalid/ns\" version=\"1\"></Incidents>",
+        ] {
+            let parsed = parse_incidents(xml).expect(xml);
+            assert!(parsed.complete(), "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_prefixed_root_is_not_the_feed() {
+        // Its prefixed `PtIncident`s would not be picked up either, so this
+        // must not read as a complete empty snapshot.
+        for xml in [
+            "<ns:Incidents xmlns:ns=\"http://example.invalid/ns\"></ns:Incidents>",
+            "<ns:Incidents xmlns:ns=\"u\"><ns:PtIncident><IncidentNumber>1</IncidentNumber></ns:PtIncident></ns:Incidents>",
+        ] {
+            let err = parse_incidents(xml).expect_err(xml);
+            assert!(
+                err.to_string().contains("expected <Incidents>"),
+                "{xml}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_root_is_incomplete() {
+        let parsed = parse_incidents("<Incidents/><Incidents/>").expect("parses");
+        assert!(parsed.incidents.is_empty());
+        assert!(!parsed.complete());
+    }
+
+    #[test]
+    fn a_truncated_empty_feed_is_incomplete() {
+        let parsed = parse_incidents("<Incidents>").expect("parses");
+        assert!(parsed.incidents.is_empty());
+        assert!(!parsed.complete());
     }
 
     #[test]
