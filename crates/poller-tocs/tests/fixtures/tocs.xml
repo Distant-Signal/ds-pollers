@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TrainOperatingCompanyList>
+  <TrainOperatingCompany>
+    <AtocCode>LE</AtocCode>
+    <Name>Greater Anglia</Name>
+    <LegalName>London Eastern Railways</LegalName>
+    <AtocMember>true</AtocMember>
+    <StationOperator>true</StationOperator>
+  </TrainOperatingCompany>
+  <TrainOperatingCompany>
+    <AtocCode>ZZ</AtocCode>
+    <Name>Example &amp; Sons Trên</Name>
+    <LegalName>Example "Quoted" Limited</LegalName>
+    <AtocMember>false</AtocMember>
+  </TrainOperatingCompany>
+</TrainOperatingCompanyList>
