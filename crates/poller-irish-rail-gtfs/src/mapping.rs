@@ -1,8 +1,8 @@
 //! Maps a parsed `gtfs_structures::Gtfs` feed onto
 //! `common::island_of_ireland::{IslandOfIrelandStation, IslandOfIrelandLineDefinition}`.
 //!
-//! Field provenance, confirmed against docs.rs/gtfs-structures/latest
-//! (v0.50.0) directly in this crate's planning pass:
+//! Field provenance, confirmed against the gtfs-structures 0.52.1
+//! source:
 //! - `Gtfs.stops: HashMap<String, Arc<Stop>>`, `Gtfs.routes: HashMap<String, Route>`,
 //!   `Gtfs.trips: HashMap<String, Trip>`.
 //! - `Stop.id: String`, `Stop.name: Option<String>`, `Stop.latitude`/`longitude: Option<f64>`,

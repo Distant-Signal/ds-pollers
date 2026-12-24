@@ -1,14 +1,8 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 # Multi-stage build for the `poller-ldbws` service.
 #
-# Builder pin: matches poller-incidents/poller-stations/poller-tfl/poller-tocs
-# at rust:1.88-bookworm — this crate pulls in the same reqwest -> url -> idna
-# -> idna_adapter -> icu_normalizer/icu_provider transitive chain (through
-# the `common` crate every poller depends on) requiring rustc 1.88+ --
-# confirmed by actually building this image against rust:1.86-bookworm first
-# and hitting:
-#   "error: rustc 1.86.0 is not supported ... icu_provider@2.3.1 requires
-#   rustc 1.88"
+# Builder pin: the workspace's pinned stable, which Renovate moves; the
+# minimum is `rust-version` in Cargo.toml.
 #
 # Build from the repo root so the workspace's Cargo.toml/Cargo.lock and
 # crates/common path dependency are all in the build context:

@@ -1,9 +1,8 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 # Multi-stage build for the `poller-irish-rail-gtfs` service.
 #
-# Same rustc 1.88 floor as every other crate in this workspace -- see
-# docker/poller-stations.Dockerfile's own comment for the confirmed
-# icu_provider transitive-dependency reasoning.
+# Same rustc floor as every other crate in this workspace: `rust-version` in
+# Cargo.toml.
 #
 # Build from the repo root:
 #   docker build -f docker/poller-irish-rail-gtfs.Dockerfile .

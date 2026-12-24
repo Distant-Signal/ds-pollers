@@ -114,8 +114,8 @@ pub(crate) fn parse_archive<R: Read + Seek>(
 ) -> Result<Situations, FeedError> {
     let mut archive =
         zip::ZipArchive::new(reader).map_err(|err| malformed(format!("zip: {err}")))?;
-    // zip 9 decodes entry names on access; as with zip 8's eager decode in
-    // `ZipArchive::new`, an undecodable name rejects the whole archive.
+    // zip decodes entry names on access, not in `ZipArchive::new`; an
+    // undecodable name rejects the whole archive.
     let name = archive
         .file_names()
         .collect::<Result<Vec<_>, _>>()
