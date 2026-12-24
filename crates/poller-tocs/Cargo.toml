@@ -15,9 +15,9 @@ poller-http = { path = "../poller-http" }
 # decision D8): the only sink since release B.
 ingest-stream = { workspace = true }
 anyhow = "1.0.102"
-chrono = "0.4.44"
 clap = { version = "4.6.1", features = ["derive", "env"] }
-common = { workspace = true, features = ["default"] }
+# `chrono-compat`: ingest-stream still takes chrono's times.
+common = { workspace = true, features = ["default", "chrono-compat"] }
 ds-runtime = { workspace = true, features = ["default"] }
 dotenvy = "0.15.7"
 metrics = "0.24"

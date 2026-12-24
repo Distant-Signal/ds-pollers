@@ -15,9 +15,9 @@ mod schema;
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use clap::Parser;
 use common::ingest::RDM_AUTH_HEADER_NAME;
+use common::time::Instant;
 use config::Config;
 use ingest_stream::snapshot::SnapshotStream;
 use reqwest::Client;
@@ -125,7 +125,7 @@ async fn poll_once(
     config: &Config,
     stream: &SnapshotStream,
 ) -> anyhow::Result<()> {
-    poll_at(client, config, stream, Utc::now()).await
+    poll_at(client, config, stream, Instant::now()).await
 }
 
 /// One cycle that began at `fetched_at`, the snapshot's `produced_at` on the
@@ -134,14 +134,14 @@ async fn poll_at(
     client: &Client,
     config: &Config,
     stream: &SnapshotStream,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Instant,
 ) -> anyhow::Result<()> {
     let body = fetch_tocs_xml(client, config).await?;
     let tocs = schema::parse_tocs(&body)?;
 
     tracing::info!(count = tocs.len(), "parsed TOCs from RDM feed");
 
-    stream.publish(&tocs, fetched_at).await?;
+    stream.publish(&tocs, fetched_at.into()).await?;
     Ok(())
 }
 

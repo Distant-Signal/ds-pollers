@@ -897,6 +897,7 @@ name = "ds-time"
 version = "0.22.9"
 source = "git+https://github.com/Distant-Signal/ds-core?tag=v0.22.9#ff00948dfa533cf44e0875ae42629659eaa8a99f"
 dependencies = [
+ "chrono",
  "jiff",
  "serde",
  "sqlx",
@@ -2465,7 +2466,6 @@ name = "poller-tocs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
  "common",
  "dotenvy",
