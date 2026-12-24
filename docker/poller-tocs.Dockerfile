@@ -9,7 +9,7 @@
 # this image against rust:1.86-bookworm first and hitting:
 #   "error: rustc 1.86.0 is not supported ... icu_provider@2.3.1 requires
 #   rustc 1.88"
-# 1.88 is the actual floor for this lockfile, not 1.86 or 1.85.
+# The floor has moved since; today's is `rust-version` in Cargo.toml.
 #
 # Build from the repo root so the workspace's `Cargo.toml`/`Cargo.lock` and
 # `crates/common` path dependency are all in the build context:

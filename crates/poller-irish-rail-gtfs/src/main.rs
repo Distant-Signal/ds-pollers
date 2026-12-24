@@ -75,10 +75,10 @@ const MAX_GTFS_INFLATED_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
 /// with no bound of its own.** [`MAX_GTFS_ZIP_BYTES`]/[`download_capped`]
 /// above only bound the COMPRESSED download size, not what a hostile
 /// upstream's crafted zip could decompress to -- confirmed directly against
-/// `gtfs-structures` 0.50.0's `GtfsReader::read_from_reader`, which opens
+/// `gtfs-structures` 0.52.1's `GtfsReader::read_from_reader`, which opens
 /// its own `zip::ZipArchive` and hands each entry's `Read` impl straight to
 /// a `csv::Reader` with no size cap anywhere in between, and against the
-/// `zip` crate (8.6.0) itself, which exposes no per-entry or total-inflated
+/// `zip` crate (9.9.0) itself, which exposes no per-entry or total-inflated
 /// size limit option (its `read::Config` only covers locating the archive's
 /// start offset). This is a hostile-upstream-only risk: Transport for
 /// Ireland's real feed is trusted in the ordinary case, and
