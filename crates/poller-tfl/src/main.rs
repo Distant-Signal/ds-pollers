@@ -34,8 +34,8 @@ mod stops;
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use clap::Parser;
+use common::time::Instant;
 use config::Config;
 use ingest_stream::snapshot::SnapshotStream;
 use reqwest::{Client, StatusCode};
@@ -473,7 +473,7 @@ async fn stops_once(
     sink: &DailySink,
     progress: &ds_runtime::progress::Progress,
 ) -> anyhow::Result<()> {
-    let fetched_at = Utc::now();
+    let fetched_at = Instant::now();
     let base = config.tfl_base_url.trim_end_matches('/');
     let modes = common::tfl_stops::MODES.join(",");
     let mut points = Vec::new();
@@ -533,7 +533,7 @@ async fn stops_once(
         with_rail,
         "parsed TfL stops"
     );
-    sink.stream.publish(&rows, fetched_at).await?;
+    sink.stream.publish(&rows, fetched_at.into()).await?;
     #[expect(clippy::cast_precision_loss, reason = "a few hundred stops")]
     metrics::gauge!(ds_runtime::metrics::metric_name("tfl_stops_published")).set(rows.len() as f64);
     #[expect(clippy::cast_precision_loss, reason = "a Unix timestamp in seconds")]
@@ -555,7 +555,7 @@ async fn routes_once(
     sink: &DailySink,
     progress: &ds_runtime::progress::Progress,
 ) -> anyhow::Result<()> {
-    let fetched_at = Utc::now();
+    let fetched_at = Instant::now();
     let base = config.tfl_base_url.trim_end_matches('/');
     let modes = common::tfl_stops::MODES.join(",");
     let body = fetch_json(
@@ -610,7 +610,7 @@ async fn routes_once(
         invalid,
         "parsed TfL route sequences"
     );
-    sink.stream.publish(&rows, fetched_at).await?;
+    sink.stream.publish(&rows, fetched_at.into()).await?;
     #[expect(clippy::cast_precision_loss, reason = "about a hundred routes")]
     metrics::gauge!(ds_runtime::metrics::metric_name("tfl_routes_published"))
         .set(rows.len() as f64);
@@ -771,7 +771,7 @@ async fn poll_once(
     stream: &SnapshotStream,
     last: &LastReports,
 ) -> anyhow::Result<()> {
-    poll_at(client, config, stream, last, Utc::now()).await
+    poll_at(client, config, stream, last, Instant::now()).await
 }
 
 /// One cycle that began at `fetched_at`, the snapshot's `produced_at` on the
@@ -781,7 +781,7 @@ async fn poll_at(
     config: &Config,
     stream: &SnapshotStream,
     last: &LastReports,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Instant,
 ) -> anyhow::Result<()> {
     let body = fetch_status_json(client, config).await?;
     let parsed = schema::parse_line_status(&body, fetched_at)?;
@@ -827,7 +827,7 @@ async fn poll_at(
 
     tracing::info!(count = reports.len(), "parsed line statuses from TfL");
 
-    stream.publish(&reports, fetched_at).await?;
+    stream.publish(&reports, fetched_at.into()).await?;
     Ok(())
 }
 

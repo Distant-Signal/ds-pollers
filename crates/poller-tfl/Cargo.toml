@@ -15,9 +15,9 @@ poller-http = { path = "../poller-http" }
 # sink since release B.
 ingest-stream = { workspace = true }
 anyhow = "1.0.102"
-chrono = { version = "0.4.44", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
-common = { workspace = true, features = ["default"] }
+# `chrono-compat`: ingest-stream and common's reports still take chrono's times.
+common = { workspace = true, features = ["default", "chrono-compat"] }
 ds-runtime = { workspace = true, features = ["default"] }
 dotenvy = "0.15.7"
 metrics = "0.24"
@@ -31,6 +31,8 @@ tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
+# The times in common's reports, until they are ds-time's.
+chrono = "0.4.44"
 wiremock = "0.6"
 # The fetch retry tests' local server.
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
