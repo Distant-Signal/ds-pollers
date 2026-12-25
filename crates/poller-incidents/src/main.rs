@@ -8,6 +8,8 @@
 //! header. Production runs this poller against the live feed.
 
 mod config;
+#[cfg(test)]
+mod pinned_validity_tests;
 mod schema;
 mod sink;
 
