@@ -1,8 +1,9 @@
 //! What a feed's periods are stored as (`incidents.validity_periods`), byte
 //! for byte, for each form of time that is read: `Z`, an offset, no colon,
-//! ` UTC`, no leading zeros, parts of a second, the hour that comes twice and
-//! the year 9999, which never comes. A changed byte writes a row of
-//! `incident_history` for every incident it touches.
+//! ` UTC`, no leading zeros, spaces around it, parts of a second, a leap
+//! second, the hour that comes twice and the year 9999, which never comes. A
+//! changed byte writes a row of `incident_history` for every incident it
+//! touches.
 
 use crate::schema::parse_incidents;
 
@@ -52,6 +53,16 @@ fn a_period_is_stored_as_pinned() {
             r#"[{"from_date":"2026-07-01T08:05:00Z","to_date":null,"is_now":true}]"#,
         ),
         (
+            " 2026-07-01T08:00:00Z ",
+            Some("\n  2026-07-01T12:00:00Z\n"),
+            r#"[{"from_date":"2026-07-01T08:00:00Z","to_date":"2026-07-01T12:00:00Z","is_now":false}]"#,
+        ),
+        (
+            "2016-12-31T23:59:60Z",
+            Some("2016-12-31T23:59:60.5Z"),
+            r#"[{"from_date":"2016-12-31T23:59:60Z","to_date":"2016-12-31T23:59:60.500Z","is_now":false}]"#,
+        ),
+        (
             "2026-10-25T01:30:00+01:00",
             Some("2026-10-25T01:30:00+00:00"),
             r#"[{"from_date":"2026-10-25T00:30:00Z","to_date":"2026-10-25T01:30:00Z","is_now":false}]"#,
@@ -90,6 +101,8 @@ fn an_incident_with_an_unreadable_time_is_skipped() {
         "2026-02-29T08:00:00Z",
         "01/07/2026 08:00",
         "garbage",
+        // `<EndTime></EndTime>`, too: it is not read as no end.
+        "",
     ] {
         assert_eq!(stored(bad, None), None, "{bad}");
         assert_eq!(stored(good, Some(bad)), None, "{bad}");
