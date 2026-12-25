@@ -12,8 +12,6 @@ license.workspace = true
 poller-lifecycle = { path = "../poller-lifecycle" }
 poller-http = { path = "../poller-http" }
 anyhow = "1.0.102"
-# The startup cursor (`ingest_freshness.fetched_at`).
-chrono = "0.4.44"
 clap = { version = "4.6.1", features = ["derive", "env"] }
 common = { workspace = true, features = ["default"] }
 ds-runtime = { workspace = true, features = ["default"] }

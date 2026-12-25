@@ -9,6 +9,8 @@
 //! header. Production runs this poller against the live feed.
 
 mod config;
+#[cfg(test)]
+mod pinned_entries_tests;
 mod schema;
 
 use std::time::Duration;
@@ -123,8 +125,17 @@ async fn poll_once(
     config: &Config,
     stream: &SnapshotStream,
 ) -> anyhow::Result<()> {
-    // The snapshot's `produced_at` on the stream (decision D13).
-    let fetched_at: DateTime<Utc> = Utc::now();
+    poll_at(client, config, stream, Utc::now()).await
+}
+
+/// One cycle that began at `fetched_at`, the snapshot's `produced_at` on the
+/// stream (decision D13).
+async fn poll_at(
+    client: &Client,
+    config: &Config,
+    stream: &SnapshotStream,
+    fetched_at: DateTime<Utc>,
+) -> anyhow::Result<()> {
     let body = fetch_tocs_xml(client, config).await?;
     let tocs = schema::parse_tocs(&body)?;
 
