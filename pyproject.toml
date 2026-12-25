@@ -91,7 +91,7 @@ ignore = [
 # documented flag set. The extra flags below go beyond --strict.
 strict = true
 python_version = "3.12"
-files = ["scripts"]
+files = ["scripts", "crates/poller-tfl/tests/fixtures"]
 warn_unreachable = true
 enable_error_code = [
     "deprecated",
