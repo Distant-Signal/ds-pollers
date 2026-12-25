@@ -71,7 +71,7 @@ pub(crate) struct TflLineStatus {
 pub(crate) struct TflValidityPeriod {
     #[serde(deserialize_with = "tfl_time")]
     pub from_date: DateTime<Utc>,
-    #[serde(default, deserialize_with = "optional_tfl_time")]
+    #[serde(default, deserialize_with = "end_time")]
     pub to_date: Option<DateTime<Utc>>,
     #[serde(default)]
     pub is_now: bool,
@@ -91,8 +91,22 @@ pub(crate) struct TflDisruption {
 /// A `TfL` timestamp: RFC 3339, or (as `TfL` already sends
 /// `LineStatus.created`) a date and time with no offset, read as UTC (the
 /// .NET `DateTime` `TfL` serialises without its kind is UTC everywhere it
-/// does carry a `Z`).
+/// does carry a `Z`). One in the year 9999 is [`NEVER`].
 fn parse_tfl_time(text: &str) -> Option<DateTime<Utc>> {
+    match text.strip_prefix("9999-") {
+        // Checked in another year of 365 days.
+        Some(rest) => read_tfl_time(&format!("2001-{rest}")).and(read_tfl_time(NEVER)),
+        None => read_tfl_time(text),
+    }
+}
+
+/// What .NET's last moment, 9999-12-31T23:59:59.9999999, stands for. That one
+/// is past the end of ds-time's `Instant` (9999-12-30T22:00Z), where refusing
+/// it would make its line malformed. So any time in that year becomes this
+/// one, always the same, and no end at all for a period.
+const NEVER: &str = "9999-01-01T00:00:00Z";
+
+fn read_tfl_time(text: &str) -> Option<DateTime<Utc>> {
     if let Ok(time) = DateTime::parse_from_rfc3339(text) {
         return Some(time.with_timezone(&Utc));
     }
@@ -110,19 +124,20 @@ where
         .ok_or_else(|| serde::de::Error::custom(format!("not a TfL timestamp: {text:?}")))
 }
 
-fn optional_tfl_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
+/// When a period ends: `None` if that is [`NEVER`], too.
+fn end_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    Option::<String>::deserialize(deserializer)?
-        .map(|text| {
-            parse_tfl_time(&text)
-                .ok_or_else(|| serde::de::Error::custom(format!("not a TfL timestamp: {text:?}")))
-        })
-        .transpose()
+    let Some(text) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let end = parse_tfl_time(&text)
+        .ok_or_else(|| serde::de::Error::custom(format!("not a TfL timestamp: {text:?}")))?;
+    Ok((parse_tfl_time(NEVER) != Some(end)).then_some(end))
 }
 
-/// [`optional_tfl_time`], with anything unreadable as `None`.
+/// An optional [`tfl_time`], with anything unreadable as `None`.
 fn lenient_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -772,6 +787,23 @@ mod tests {
         ]"#;
         let parsed = parse_line_status(json, now()).unwrap();
         assert_eq!(parsed.skipped, vec![Some("tfl-central".to_owned())]);
+    }
+
+    #[test]
+    fn a_time_in_the_year_9999_is_never() {
+        let never = parse_tfl_time(NEVER);
+        assert!(never.is_some());
+        for text in [
+            "9999-12-31T23:59:59.9999999",
+            "9999-12-31T23:59:59Z",
+            "9999-12-31T23:59:59-01:00",
+        ] {
+            assert_eq!(parse_tfl_time(text), never, "{text}");
+        }
+        for text in ["9999-02-29T00:00:00Z", "9999-12-31T23:59:59+0100", "9999-"] {
+            assert_eq!(parse_tfl_time(text), None, "{text}");
+        }
+        assert_ne!(parse_tfl_time("9998-12-31T23:59:59Z"), never);
     }
 
     #[test]

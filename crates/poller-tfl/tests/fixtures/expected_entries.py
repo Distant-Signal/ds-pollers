@@ -73,12 +73,18 @@ class Time(NamedTuple):
         return f"{self.second.isoformat()}.{self.nanos // 1_000_000:03}Z"
 
 
+# A time in the year 9999 is this one, and no end for a period.
+NEVER = Time(datetime(9999, 1, 1), 0)  # noqa: DTZ001  # UTC, as all of them
+
+
 def read(text: str) -> Time | None:
     """Return the time in the text, or None if the poller must not read it."""
     found = STRICT.fullmatch(text) or NO_OFFSET.fullmatch(text)
     if not found:
         return None
     year, month, day, hour, minute, second = map(int, found.groups()[:6])
+    if year == NEVER.second.year:
+        return NEVER
     nanos = int(f"{found[7] or '':0<9}"[:9])
     at = datetime(year, month, day, hour, minute, second)  # noqa: DTZ001  # UTC, and written without its offset
     if found.re is STRICT and found[8]:
@@ -92,6 +98,12 @@ def known(text: str) -> Time:
     if (time := read(text)) is None:
         raise ValueError(text)
     return time
+
+
+def read_end(text: str | None) -> Time | None:
+    """Return when a period ends, None if it does not."""
+    end = known(text) if text else None
+    return None if end == NEVER else end
 
 
 class Period(NamedTuple):
@@ -115,7 +127,7 @@ def validity(sent: list[Json], now: Time, fallback: Time) -> Json:
     periods = [
         Period(
             known(period["fromDate"]),
-            known(period["toDate"]) if period["toDate"] else None,
+            read_end(period["toDate"]),
             period["isNow"],
         )
         for period in sent
