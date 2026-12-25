@@ -26,13 +26,15 @@
 //! wrote into `line_status_history` at the time.
 
 mod config;
+#[cfg(test)]
+mod pinned_entries_tests;
 mod routes;
 mod schema;
 mod stops;
 
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use clap::Parser;
 use config::Config;
 use ingest_stream::snapshot::SnapshotStream;
@@ -769,9 +771,18 @@ async fn poll_once(
     stream: &SnapshotStream,
     last: &LastReports,
 ) -> anyhow::Result<()> {
-    // The snapshot's `produced_at` on the stream (decision D13): when it
-    // was fetched, not when it is sent.
-    let fetched_at = Utc::now();
+    poll_at(client, config, stream, last, Utc::now()).await
+}
+
+/// One cycle that began at `fetched_at`, the snapshot's `produced_at` on the
+/// stream (decision D13): when it was fetched, not when it is sent.
+async fn poll_at(
+    client: &Client,
+    config: &Config,
+    stream: &SnapshotStream,
+    last: &LastReports,
+    fetched_at: DateTime<Utc>,
+) -> anyhow::Result<()> {
     let body = fetch_status_json(client, config).await?;
     let parsed = schema::parse_line_status(&body, fetched_at)?;
     let skipped = parsed.skipped.len();

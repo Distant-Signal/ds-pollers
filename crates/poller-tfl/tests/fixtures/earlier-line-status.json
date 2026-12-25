@@ -1,0 +1,42 @@
+[
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "district",
+    "name": "District",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-02-28T10:11:12.5Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "tram",
+    "name": "Tram",
+    "modeName": "tram",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-02-28T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 9,
+        "statusSeverityDescription": "Minor Delays",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-02-28T00:00:00Z",
+            "toDate": "2026-03-02T01:00:00+01:00",
+            "isNow": false
+          }
+        ]
+      }
+    ]
+  }
+]

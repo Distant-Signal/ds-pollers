@@ -68,6 +68,7 @@ ARCHIVE_PACKAGES: tuple[str, ...] = (
     "schedule-ingest",
     "trust-backlog-consumer",
     "poller-tocs",
+    "poller-tfl",
 )
 ARCHIVE_FEATURES = ("common/postgres", "ds-runtime/postgres")
 
@@ -205,8 +206,8 @@ PASSES: Mapping[str, tuple[Step, ...]] = {
             packages=("schedule-ingest",), filters=("bucket_e2e_tests",), serial=False
         ),
         Step(packages=("trust-backlog-consumer", "trust-consumer")),
-        # The bytes on its stream (Redis only).
-        Step(packages=("poller-tocs",)),
+        # The bytes on their streams (Redis only).
+        Step(packages=("poller-tfl", "poller-tocs")),
     ),
     # test-postgres-roles.py --mode existing: DATABASE_URL is the app role.
     "existing": (

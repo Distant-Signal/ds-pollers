@@ -1,0 +1,290 @@
+[
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "victoria",
+    "name": "Victoria",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-10-25T01:30:00.120Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "bakerloo",
+    "name": "Bakerloo",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12.1234567Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "circle",
+    "name": "Circle",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "soon",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "central",
+    "name": "Central",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 9,
+        "statusSeverityDescription": "Minor Delays",
+        "created": "0001-01-01T00:00:00",
+        "reason": " Central line: minor delays – tidying up. ",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-10-25T01:30:00+01:00",
+            "toDate": "2026-10-25T01:30:00+00:00",
+            "isNow": false
+          },
+          {
+            "fromDate": "2026-03-29T00:59:59.5Z",
+            "toDate": "2026-03-29T01:00:00.000Z",
+            "isNow": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "dlr",
+    "name": "DLR",
+    "modeName": "dlr",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 4,
+        "statusSeverityDescription": "Planned Closure",
+        "created": "0001-01-01T00:00:00",
+        "reason": "DLR: closed.",
+        "disruption": {
+          "category": "PlannedWork",
+          "description": "DLR: \"closed\".",
+          "affectedRoutes": [],
+          "affectedStops": []
+        },
+        "validityPeriods": [
+          {
+            "fromDate": "2026-03-29T01:30:00",
+            "toDate": "2026-03-29T02:30:00.1234567",
+            "isNow": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "northern",
+    "name": "Northern",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 5,
+        "statusSeverityDescription": "Part Closure",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-07-01T00:00:00Z",
+            "toDate": "2026-07-02T00:00:00Z",
+            "isNow": false
+          },
+          {
+            "fromDate": "2026-06-30T23:59:59.999999999-01:00",
+            "toDate": null,
+            "isNow": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "jubilee",
+    "name": "Jubilee",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 6,
+        "statusSeverityDescription": "Severe Delays",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2028-02-29T00:00:00+01:00",
+            "toDate": "2028-03-01T00:00:00Z",
+            "isNow": false
+          }
+        ]
+      },
+      {
+        "id": 0,
+        "statusSeverity": 20,
+        "statusSeverityDescription": "Service Closed",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-12-31T23:59:59.999999z",
+            "toDate": "2027-01-01T00:00:00.001000Z",
+            "isNow": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "waterloo-city",
+    "name": "Waterloo & City",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12+0100",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "metropolitan",
+    "name": "Metropolitan",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12 UTC",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "elizabeth",
+    "name": "Elizabeth line",
+    "modeName": "elizabeth-line",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-8-20T9:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "piccadilly",
+    "name": "Piccadilly",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-8-20T9:11:12",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "district",
+    "name": "District",
+    "modeName": "tube",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 6,
+        "statusSeverityDescription": "Severe Delays",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-08-20T10:11:12+0100",
+            "toDate": null,
+            "isNow": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "tram",
+    "name": "Tram",
+    "modeName": "tram",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 6,
+        "statusSeverityDescription": "Severe Delays",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-08-20T10:11:12Z",
+            "toDate": "until further notice",
+            "isNow": true
+          }
+        ]
+      }
+    ]
+  }
+]
