@@ -10,8 +10,8 @@
 //!   kept; `common::LineStatus` is already a per-status type and
 //!   `line_status.statuses` is already an array.
 //! - `LineStatus.created` is serialised as `"0001-01-01T00:00:00"` — no
-//!   timezone — which `chrono`'s serde impl will not parse into a
-//!   `DateTime<Utc>`. It is deliberately not modelled. The line-level
+//!   timezone — which an `Instant` is not
+//!   read from. It is deliberately not modelled. The line-level
 //!   `created`/`modified` and the validity periods are proper RFC 3339
 //!   with a `Z`, but are read leniently all the same (no offset is read
 //!   as UTC): one entry that fails to parse no longer updates its line.
@@ -26,7 +26,7 @@
 //! oversight.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use common::time::{DayTime, Instant, OffsetInstant};
 use common::{
     DataQuality, Disruption, LineStatus, LineStatusReport, Severity, TFL_LINE_ID_PREFIX,
     TFL_OPERATOR, ValidityPeriod, severity_from_tfl_code,
@@ -41,12 +41,12 @@ pub(crate) struct TflLine {
     pub mode_name: String,
     /// When `TfL` last touched this line's record. Used as the `from_date`
     /// for a status that carries no validity period of its own — a stable
-    /// timestamp, unlike `Utc::now()`, so an unchanged line does not
+    /// timestamp, unlike `Instant::now()`, so an unchanged line does not
     /// produce a fresh `line_status_history` row every 300s. Lenient: an
     /// unreadable one is `None` (the fallback is then `now`), not a reason
     /// to drop the line.
     #[serde(default, deserialize_with = "lenient_time")]
-    pub modified: Option<DateTime<Utc>>,
+    pub modified: Option<Instant>,
     #[serde(default)]
     pub line_statuses: Vec<TflLineStatus>,
 }
@@ -70,9 +70,9 @@ pub(crate) struct TflLineStatus {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TflValidityPeriod {
     #[serde(deserialize_with = "tfl_time")]
-    pub from_date: DateTime<Utc>,
+    pub from_date: Instant,
     #[serde(default, deserialize_with = "end_time")]
-    pub to_date: Option<DateTime<Utc>>,
+    pub to_date: Option<Instant>,
     #[serde(default)]
     pub is_now: bool,
 }
@@ -92,7 +92,7 @@ pub(crate) struct TflDisruption {
 /// `LineStatus.created`) a date and time with no offset, read as UTC (the
 /// .NET `DateTime` `TfL` serialises without its kind is UTC everywhere it
 /// does carry a `Z`). One in the year 9999 is [`NEVER`].
-fn parse_tfl_time(text: &str) -> Option<DateTime<Utc>> {
+fn parse_tfl_time(text: &str) -> Option<Instant> {
     match text.strip_prefix("9999-") {
         // Checked in another year of 365 days.
         Some(rest) => read_tfl_time(&format!("2001-{rest}")).and(read_tfl_time(NEVER)),
@@ -101,21 +101,22 @@ fn parse_tfl_time(text: &str) -> Option<DateTime<Utc>> {
 }
 
 /// What .NET's last moment, 9999-12-31T23:59:59.9999999, stands for. That one
-/// is past the end of ds-time's `Instant` (9999-12-30T22:00Z), where refusing
+/// is past the end of [`Instant`] (9999-12-30T22:00Z), where refusing
 /// it would make its line malformed. So any time in that year becomes this
 /// one, always the same, and no end at all for a period.
 const NEVER: &str = "9999-01-01T00:00:00Z";
 
-fn read_tfl_time(text: &str) -> Option<DateTime<Utc>> {
-    if let Ok(time) = DateTime::parse_from_rfc3339(text) {
-        return Some(time.with_timezone(&Utc));
+fn read_tfl_time(text: &str) -> Option<Instant> {
+    // Not `str::parse`, which also reads `+0100` and ` UTC`.
+    if let Ok(time) = OffsetInstant::parse_from_rfc3339(text) {
+        return Some(time.to_utc());
     }
-    chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-        .ok()
-        .map(|naive| naive.and_utc())
+    DayTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()?
+        .checked_and_utc()
 }
 
-fn tfl_time<'de, D>(deserializer: D) -> Result<DateTime<Utc>, D::Error>
+fn tfl_time<'de, D>(deserializer: D) -> Result<Instant, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -125,7 +126,7 @@ where
 }
 
 /// When a period ends: `None` if that is [`NEVER`], too.
-fn end_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
+fn end_time<'de, D>(deserializer: D) -> Result<Option<Instant>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -138,7 +139,7 @@ where
 }
 
 /// An optional [`tfl_time`], with anything unreadable as `None`.
-fn lenient_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
+fn lenient_time<'de, D>(deserializer: D) -> Result<Option<Instant>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -217,7 +218,7 @@ pub(crate) fn complete_snapshot(
 
 /// Parses a whole `/Line/Mode/{modes}/Status` response body.
 ///
-/// `now` is a parameter rather than a `Utc::now()` call so the mapping is
+/// `now` is a parameter rather than an `Instant::now()` call so the mapping is
 /// deterministic under test — the same convention
 /// `common::ingest::duration_until_next_poll` and the aggregator's
 /// `next_rail_day_boundary` use.
@@ -238,7 +239,7 @@ pub(crate) fn complete_snapshot(
 /// The skipped entries are returned too: the snapshot is whole (the writer
 /// prunes lines missing from it), so [`complete_snapshot`] must account for
 /// them before anything is published.
-pub(crate) fn parse_line_status(json: &str, now: DateTime<Utc>) -> Result<ParsedStatus> {
+pub(crate) fn parse_line_status(json: &str, now: Instant) -> Result<ParsedStatus> {
     let raw_lines: Vec<serde_json::Value> = serde_json::from_str(json)?;
     let mut reports = Vec::with_capacity(raw_lines.len());
     let mut skipped = Vec::new();
@@ -262,7 +263,7 @@ pub(crate) fn parse_line_status(json: &str, now: DateTime<Utc>) -> Result<Parsed
     Ok(ParsedStatus { reports, skipped })
 }
 
-fn to_report(line: &TflLine, now: DateTime<Utc>) -> LineStatusReport {
+fn to_report(line: &TflLine, now: Instant) -> LineStatusReport {
     let id = format!("{TFL_LINE_ID_PREFIX}{}", line.id);
     let fallback = line.modified.unwrap_or(now);
     LineStatusReport {
@@ -282,8 +283,8 @@ fn to_report(line: &TflLine, now: DateTime<Utc>) -> LineStatusReport {
 
 fn map_status(
     status: &TflLineStatus,
-    now: DateTime<Utc>,
-    fallback: DateTime<Utc>,
+    now: Instant,
+    fallback: Instant,
     line_id: &str,
 ) -> LineStatus {
     let severity = severity_from_tfl_code(status.status_severity).unwrap_or_else(|| {
@@ -337,7 +338,7 @@ fn reason_text(status: &TflLineStatus) -> String {
     }
 }
 
-fn period_covers_now(period: &TflValidityPeriod, now: DateTime<Utc>) -> bool {
+fn period_covers_now(period: &TflValidityPeriod, now: Instant) -> bool {
     period.from_date <= now && period.to_date.is_none_or(|to| to >= now)
 }
 
@@ -353,8 +354,8 @@ fn period_covers_now(period: &TflValidityPeriod, now: DateTime<Utc>) -> bool {
 /// Rail issue list bucket in-progress works as neither Active nor Upcoming.
 pub(crate) fn select_validity(
     periods: &[TflValidityPeriod],
-    now: DateTime<Utc>,
-    fallback: DateTime<Utc>,
+    now: Instant,
+    fallback: Instant,
 ) -> ValidityPeriod {
     let chosen = periods
         .iter()
@@ -364,12 +365,12 @@ pub(crate) fn select_validity(
 
     match chosen {
         Some(period) => ValidityPeriod {
-            from_date: period.from_date,
-            to_date: period.to_date,
+            from_date: period.from_date.into(),
+            to_date: period.to_date.map(Into::into),
             is_now: period.is_now || period_covers_now(period, now),
         },
         None => ValidityPeriod {
-            from_date: fallback,
+            from_date: fallback.into(),
             to_date: None,
             is_now: true,
         },
@@ -384,7 +385,7 @@ mod tests {
     /// and trimmed of its `routeSections`/`serviceTypes`/`crowding` tails.
     ///
     /// Note `"created": "0001-01-01T00:00:00"` on the status object: no
-    /// timezone, so it is not modelled — a `DateTime<Utc>` field there
+    /// timezone, so it is not modelled — an `Instant` field there
     /// would fail the parse of every response `TfL` sends. The `$type`
     /// members are `TfL`'s .NET type tags and are ignored the same way.
     const TRAM_STATUS_JSON: &str = r#"[
@@ -427,7 +428,12 @@ mod tests {
       }
     ]"#;
 
-    fn now() -> DateTime<Utc> {
+    /// A time in a report, which still holds chrono's type.
+    fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+        text.parse().unwrap()
+    }
+
+    fn now() -> Instant {
         "2026-08-22T03:00:00Z".parse().unwrap()
     }
 
@@ -455,14 +461,8 @@ mod tests {
             status.reason,
             "London Tramlink: Service will resume later this morning."
         );
-        assert_eq!(
-            status.validity.from_date,
-            "2026-08-22T01:46:28Z".parse::<DateTime<Utc>>().unwrap()
-        );
-        assert_eq!(
-            status.validity.to_date,
-            Some("2026-08-22T05:05:09Z".parse::<DateTime<Utc>>().unwrap())
-        );
+        assert_eq!(status.validity.from_date, at("2026-08-22T01:46:28Z"));
+        assert_eq!(status.validity.to_date, Some(at("2026-08-22T05:05:09Z")));
         assert!(status.validity.is_now);
         assert!(matches!(status.data_quality, DataQuality::Tfl));
         assert!(status.sample_stats.is_none());
@@ -581,10 +581,7 @@ mod tests {
             .expect("should parse")
             .reports;
         let validity = &reports[0].statuses[0].validity;
-        assert_eq!(
-            validity.from_date,
-            "2026-08-22T02:00:00Z".parse::<DateTime<Utc>>().unwrap()
-        );
+        assert_eq!(validity.from_date, at("2026-08-22T02:00:00Z"));
         assert_eq!(validity.to_date, None);
         assert!(validity.is_now);
         // With no `reason`, TfL's own description is the only prose there is.
@@ -604,10 +601,7 @@ mod tests {
             is_now: false,
         };
         let chosen = select_validity(&[ended, current], now(), now());
-        assert_eq!(
-            chosen.from_date,
-            "2026-08-22T02:00:00Z".parse::<DateTime<Utc>>().unwrap()
-        );
+        assert_eq!(chosen.from_date, at("2026-08-22T02:00:00Z"));
         // `isNow` was false on the wire but the window contains `now`, so
         // the stored flag says what it means — the same correction the
         // aggregator's `validity_for_output` makes for incidents.
@@ -740,17 +734,11 @@ mod tests {
         assert_eq!(parsed.skipped, Vec::<Option<String>>::new());
         let report = &parsed.reports[0];
         let validity = &report.statuses[0].validity;
-        assert_eq!(
-            validity.from_date,
-            "2026-08-22T01:00:00Z".parse::<DateTime<Utc>>().unwrap()
-        );
-        assert_eq!(
-            validity.to_date,
-            Some("2026-08-22T09:00:00.5Z".parse::<DateTime<Utc>>().unwrap())
-        );
+        assert_eq!(validity.from_date, at("2026-08-22T01:00:00Z"));
+        assert_eq!(validity.to_date, Some(at("2026-08-22T09:00:00.5Z")));
         assert_eq!(
             report.statuses[1].validity.from_date,
-            "2026-08-22T02:00:00.123Z".parse::<DateTime<Utc>>().unwrap()
+            at("2026-08-22T02:00:00.123Z")
         );
     }
 
@@ -769,7 +757,10 @@ mod tests {
         ]"#;
         let parsed = parse_line_status(json, now()).unwrap();
         assert_eq!(parsed.skipped, Vec::<Option<String>>::new());
-        assert_eq!(parsed.reports[0].statuses[0].validity.from_date, now());
+        assert_eq!(
+            parsed.reports[0].statuses[0].validity.from_date,
+            at("2026-08-22T03:00:00Z")
+        );
     }
 
     #[test]
@@ -824,10 +815,7 @@ mod tests {
             is_now: false,
         };
         let chosen = select_validity(&[later, sooner], now(), now());
-        assert_eq!(
-            chosen.from_date,
-            "2026-08-25T00:00:00Z".parse::<DateTime<Utc>>().unwrap()
-        );
+        assert_eq!(chosen.from_date, at("2026-08-25T00:00:00Z"));
         assert!(!chosen.is_now);
     }
 }
