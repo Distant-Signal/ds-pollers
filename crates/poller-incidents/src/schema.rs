@@ -71,6 +71,15 @@ pub struct AffectedOperator {
     pub operator_name: Option<String>,
 }
 
+/// 9999-01-01T00:00:00Z. A time from then on stands for one that never comes,
+/// as in `poller-tfl`: .NET's last moment, 9999-12-31T23:59:59.9999999, is past
+/// the end of ds-time's `Instant`, where refusing it would skip its incident.
+/// Such an end is no end, and such a start is always this one.
+const NEVER: DateTime<Utc> = match DateTime::from_timestamp(253_370_764_800, 0) {
+    Some(at) => at,
+    None => DateTime::<Utc>::MAX_UTC,
+};
+
 impl From<&PtIncident> for IncidentMessage {
     fn from(incident: &PtIncident) -> Self {
         let operators = incident
@@ -89,10 +98,13 @@ impl From<&PtIncident> for IncidentMessage {
         let validity = incident
             .validity_period
             .iter()
-            .map(|vp| ValidityPeriod {
-                from_date: vp.start_time,
-                to_date: vp.end_time,
-                is_now: vp.end_time.is_none(),
+            .map(|vp| {
+                let to_date = vp.end_time.filter(|end| *end < NEVER);
+                ValidityPeriod {
+                    from_date: vp.start_time.min(NEVER),
+                    to_date,
+                    is_now: to_date.is_none(),
+                }
             })
             .collect();
 

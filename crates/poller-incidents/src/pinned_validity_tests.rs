@@ -1,7 +1,7 @@
 //! What a feed's periods are stored as (`incidents.validity_periods`), byte
 //! for byte, for each form of time that is read: `Z`, an offset, no colon,
 //! ` UTC`, no leading zeros, parts of a second, the hour that comes twice and
-//! the far end of the calendar. A changed byte writes a row of
+//! the year 9999, which never comes. A changed byte writes a row of
 //! `incident_history` for every incident it touches.
 
 use crate::schema::parse_incidents;
@@ -59,12 +59,17 @@ fn a_period_is_stored_as_pinned() {
         (
             "2026-07-01T08:00:00Z",
             Some("9999-12-31T23:59:59.9999999Z"),
-            r#"[{"from_date":"2026-07-01T08:00:00Z","to_date":"9999-12-31T23:59:59.999999900Z","is_now":false}]"#,
+            r#"[{"from_date":"2026-07-01T08:00:00Z","to_date":null,"is_now":true}]"#,
+        ),
+        (
+            "2026-07-01T08:00:00Z",
+            Some("9998-12-31T23:59:59Z"),
+            r#"[{"from_date":"2026-07-01T08:00:00Z","to_date":"9998-12-31T23:59:59Z","is_now":false}]"#,
         ),
         (
             "9999-12-31T23:59:59Z",
             None,
-            r#"[{"from_date":"9999-12-31T23:59:59Z","to_date":null,"is_now":true}]"#,
+            r#"[{"from_date":"9999-01-01T00:00:00Z","to_date":null,"is_now":true}]"#,
         ),
     ];
     for (start, end, expected) in cases {
