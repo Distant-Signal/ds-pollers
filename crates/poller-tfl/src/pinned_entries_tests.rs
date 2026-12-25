@@ -2,7 +2,8 @@
 //! times around midnight and the clock changes, and for times in the feed in
 //! each form `TfL` sends: with a `Z`, an offset or neither, to a tenth of a
 //! microsecond, in the hour that comes twice and the one that is skipped, and
-//! in forms that must not be read (`+0100`, ` UTC`, no leading zeros).
+//! in forms that must not be read (`+0100`, ` UTC`, no leading zeros). A time in
+//! the year 9999 is one that never comes.
 //! `ingest-writer` is released separately, so a change to these bytes needs a
 //! new schema version.
 //!

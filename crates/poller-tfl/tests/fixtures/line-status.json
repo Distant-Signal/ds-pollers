@@ -286,5 +286,68 @@
         ]
       }
     ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "lioness",
+    "name": "Lioness",
+    "modeName": "overground",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 4,
+        "statusSeverityDescription": "Planned Closure",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "2026-08-20T10:11:12Z",
+            "toDate": "9999-12-31T23:59:59.9999999",
+            "isNow": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "mildmay",
+    "name": "Mildmay",
+    "modeName": "overground",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "2026-08-20T10:11:12Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 4,
+        "statusSeverityDescription": "Planned Closure",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": [
+          {
+            "fromDate": "9999-12-31T23:59:59Z",
+            "toDate": "9999-12-31T23:59:59Z",
+            "isNow": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+    "id": "suffragette",
+    "name": "Suffragette",
+    "modeName": "overground",
+    "created": "2026-08-20T10:11:12.123Z",
+    "modified": "9999-12-31T23:59:59.9999999Z",
+    "lineStatuses": [
+      {
+        "id": 0,
+        "statusSeverity": 10,
+        "statusSeverityDescription": "Good Service",
+        "created": "0001-01-01T00:00:00",
+        "validityPeriods": []
+      }
+    ]
   }
 ]
