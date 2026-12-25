@@ -19,7 +19,7 @@
 //!   a raw integer with zero reinterpretation.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use common::time::{Clamped, Instant};
 use common::{IncidentMessage, ValidityPeriod};
 use serde::Deserialize;
 
@@ -42,9 +42,9 @@ pub struct PtIncident {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ValidityPeriodXml {
-    pub start_time: DateTime<Utc>,
+    pub start_time: Clamped<Instant>,
     #[serde(default)]
-    pub end_time: Option<DateTime<Utc>>,
+    pub end_time: Option<Clamped<Instant>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,12 +73,11 @@ pub struct AffectedOperator {
 
 /// 9999-01-01T00:00:00Z. A time from then on stands for one that never comes,
 /// as in `poller-tfl`: .NET's last moment, 9999-12-31T23:59:59.9999999, is past
-/// the end of ds-time's `Instant`, where refusing it would skip its incident.
-/// Such an end is no end, and such a start is always this one.
-const NEVER: DateTime<Utc> = match DateTime::from_timestamp(253_370_764_800, 0) {
-    Some(at) => at,
-    None => DateTime::<Utc>::MAX_UTC,
-};
+/// the end of [`Instant`], where refusing it would skip its incident. Hence
+/// [`Clamped`]. Such an end is no end, and such a start is always this one.
+fn never() -> Instant {
+    Instant::from_timestamp(253_370_764_800, 0).unwrap_or(Instant::MAX)
+}
 
 impl From<&PtIncident> for IncidentMessage {
     fn from(incident: &PtIncident) -> Self {
@@ -99,10 +98,10 @@ impl From<&PtIncident> for IncidentMessage {
             .validity_period
             .iter()
             .map(|vp| {
-                let to_date = vp.end_time.filter(|end| *end < NEVER);
+                let to_date = vp.end_time.map(Clamped::value).filter(|end| *end < never());
                 ValidityPeriod {
-                    from_date: vp.start_time.min(NEVER),
-                    to_date,
+                    from_date: vp.start_time.value().min(never()).into(),
+                    to_date: to_date.map(Into::into),
                     is_now: to_date.is_none(),
                 }
             })
@@ -399,27 +398,19 @@ mod tests {
 
         let first = &message.validity[0];
         assert_eq!(
-            first.from_date,
-            DateTime::parse_from_rfc3339("2026-07-01T08:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc)
+            Instant::from(first.from_date),
+            "2026-07-01T08:00:00Z".parse().unwrap()
         );
         assert_eq!(
-            first.to_date,
-            Some(
-                DateTime::parse_from_rfc3339("2026-07-01T12:00:00Z")
-                    .unwrap()
-                    .with_timezone(&Utc)
-            )
+            first.to_date.map(Instant::from),
+            Some("2026-07-01T12:00:00Z".parse().unwrap())
         );
         assert!(!first.is_now);
 
         let second = &message.validity[1];
         assert_eq!(
-            second.from_date,
-            DateTime::parse_from_rfc3339("2026-07-02T08:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc)
+            Instant::from(second.from_date),
+            "2026-07-02T08:00:00Z".parse().unwrap()
         );
         assert_eq!(second.to_date, None);
         assert!(second.is_now);
