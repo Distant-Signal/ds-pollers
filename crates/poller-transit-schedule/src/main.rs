@@ -160,7 +160,7 @@ async fn run() -> anyhow::Result<()> {
         }
         common::poller_loop::run_poll_loop_with_cursor(
             "transit-timetable",
-            || timetable::cursor(&ctx),
+            || async { Ok(timetable::cursor(&ctx).await?.map(Into::into)) },
             ctx.config.timetable_interval(),
             false,
             ctx.config.metrics_port,

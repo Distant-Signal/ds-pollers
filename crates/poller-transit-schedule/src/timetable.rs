@@ -13,7 +13,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use common::time::Instant;
 use common::transit::{TimetableCommit, schema};
 use ds_runtime::metrics::metric_name;
 
@@ -45,7 +45,7 @@ pub(crate) const SKIP_UNCHANGED_FOR: Duration = Duration::from_secs(20 * 3600);
 #[derive(Debug, Clone)]
 pub(crate) struct Baseline {
     pub commit: TimetableCommit,
-    pub produced_at: DateTime<Utc>,
+    pub produced_at: Instant,
 }
 
 fn count(ctx: &Context, name: &str, labels: [(&'static str, &'static str); 1]) {
@@ -127,7 +127,7 @@ pub(crate) async fn fetch_model(ctx: &Context) -> Result<TransitModel, FeedError
     )]
     metrics::gauge!(metric_name(FEED_BYTES), "network" => ctx.network.id.clone(), "source" => adapter.as_str())
         .set(bytes as f64);
-    let today = common::transit::service_date(Utc::now());
+    let today = common::transit::service_date(Instant::now().into());
     let horizon_days = ctx.config.horizon_days;
     let network = ctx.network.clone();
     let parse_path = path.clone();
@@ -231,7 +231,7 @@ pub(crate) async fn baseline(ctx: &Context) -> Option<Baseline> {
 /// the newest entry's (situations share the stream every 5 minutes). An
 /// unanswered refresh request ([`crate::refresh`]) reads as "never
 /// fetched", so the cycle runs at once.
-pub(crate) async fn cursor(ctx: &Context) -> anyhow::Result<Option<DateTime<Utc>>> {
+pub(crate) async fn cursor(ctx: &Context) -> anyhow::Result<Option<Instant>> {
     if ctx.refresh_pending.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -291,7 +291,7 @@ fn guard(
 
 /// One timetable cycle.
 pub(crate) async fn poll_once(ctx: &Context) -> anyhow::Result<()> {
-    let produced_at = Utc::now();
+    let produced_at = Instant::now();
     let mut model = match fetch_model(ctx).await {
         Ok(model) => {
             fetched(ctx, ctx.network.adapter.as_str(), "ok");
@@ -307,7 +307,7 @@ pub(crate) async fn poll_once(ctx: &Context) -> anyhow::Result<()> {
     let links = rail_links::rail_links(&ctx.network.id)?;
     let counts = feed_guard::counts(&model);
     let last = baseline(ctx).await;
-    let today = common::transit::service_date(produced_at);
+    let today = common::transit::service_date(produced_at.into());
     if !guard(ctx, &model, counts, last.as_ref(), today)? {
         return Ok(());
     }
@@ -339,9 +339,7 @@ pub(crate) async fn poll_once(ctx: &Context) -> anyhow::Result<()> {
         },
     )?;
     if let Some(last) = last.as_ref().filter(|_| !forced) {
-        let age = (produced_at - last.produced_at)
-            .to_std()
-            .unwrap_or_default();
+        let age = Duration::try_from(produced_at - last.produced_at).unwrap_or_default();
         if last.commit.content_sha256 == built.commit.content_sha256 && age < SKIP_UNCHANGED_FOR {
             tracing::info!(
                 network = %ctx.network.id,

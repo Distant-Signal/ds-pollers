@@ -237,7 +237,7 @@ async fn run() -> anyhow::Result<()> {
         }
         common::poller_loop::run_poll_loop_with_cursor(
             "tfl",
-            || async { Ok(stream.last_produced_at().await?) },
+            || async { Ok(stream.last_produced_at().await?.map(Into::into)) },
             poll_interval,
             // Installed above.
             false,
@@ -257,7 +257,7 @@ async fn run() -> anyhow::Result<()> {
         let beats = loop_progress.add();
         common::poller_loop::run_poll_loop_with_cursor(
             "tfl-stops",
-            || async { Ok(stops.stream.last_produced_at().await?) },
+            || async { Ok(stops.stream.last_produced_at().await?.map(Into::into)) },
             Duration::from_secs(config.tfl_stops_interval_secs),
             false,
             config.metrics_port,
@@ -274,7 +274,7 @@ async fn run() -> anyhow::Result<()> {
         let beats = loop_progress.add();
         common::poller_loop::run_poll_loop_with_cursor(
             "tfl-routes",
-            || async { Ok(routes.stream.last_produced_at().await?) },
+            || async { Ok(routes.stream.last_produced_at().await?.map(Into::into)) },
             Duration::from_secs(config.tfl_stops_interval_secs),
             false,
             config.metrics_port,
@@ -366,7 +366,7 @@ async fn daily_once(
     if let Some(stops) = stops {
         let result = common::poller_loop::run_poll_loop_with_cursor(
             "tfl-stops",
-            || async { Ok(stops.stream.last_produced_at().await?) },
+            || async { Ok(stops.stream.last_produced_at().await?.map(Into::into)) },
             interval,
             false,
             config.metrics_port,
@@ -381,7 +381,7 @@ async fn daily_once(
     if let Some(routes) = routes {
         let result = common::poller_loop::run_poll_loop_with_cursor(
             "tfl-routes",
-            || async { Ok(routes.stream.last_produced_at().await?) },
+            || async { Ok(routes.stream.last_produced_at().await?.map(Into::into)) },
             interval,
             false,
             config.metrics_port,
@@ -533,7 +533,7 @@ async fn stops_once(
         with_rail,
         "parsed TfL stops"
     );
-    sink.stream.publish(&rows, fetched_at.into()).await?;
+    sink.stream.publish(&rows, fetched_at).await?;
     #[expect(clippy::cast_precision_loss, reason = "a few hundred stops")]
     metrics::gauge!(ds_runtime::metrics::metric_name("tfl_stops_published")).set(rows.len() as f64);
     #[expect(clippy::cast_precision_loss, reason = "a Unix timestamp in seconds")]
@@ -610,7 +610,7 @@ async fn routes_once(
         invalid,
         "parsed TfL route sequences"
     );
-    sink.stream.publish(&rows, fetched_at.into()).await?;
+    sink.stream.publish(&rows, fetched_at).await?;
     #[expect(clippy::cast_precision_loss, reason = "about a hundred routes")]
     metrics::gauge!(ds_runtime::metrics::metric_name("tfl_routes_published"))
         .set(rows.len() as f64);
@@ -827,7 +827,7 @@ async fn poll_at(
 
     tracing::info!(count = reports.len(), "parsed line statuses from TfL");
 
-    stream.publish(&reports, fetched_at.into()).await?;
+    stream.publish(&reports, fetched_at).await?;
     Ok(())
 }
 

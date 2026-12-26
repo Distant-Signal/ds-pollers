@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail};
-use chrono::Utc;
+use common::time::Instant;
 use common::transit::{SituationScope, TransitSituations, schema};
 use ds_runtime::metrics::metric_name;
 use ingest_stream::snapshot::Snapshot;
@@ -210,7 +210,7 @@ fn record_skipped(network: &str, found: &sirisx::Situations) {
 
 /// One situations cycle.
 pub(crate) async fn poll_once(ctx: &Context) -> Result<()> {
-    let produced_at = Utc::now();
+    let produced_at = Instant::now();
     let network = ctx.network.id.clone();
     let body = match download(ctx).await {
         Ok(Some(body)) => body,

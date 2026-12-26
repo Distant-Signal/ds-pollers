@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use common::time::Instant;
 use common::transit::{
     NetworkId, TimetableCommit, TimetablePartKind, TimetableSource, TransitNetworkRow,
     TransitRailLink, schema,
@@ -66,7 +66,7 @@ struct Parts<'a> {
     stream: &'a str,
     schema: &'a SchemaId,
     producer: &'a str,
-    produced_at: DateTime<Utc>,
+    produced_at: Instant,
     network: &'a NetworkId,
     version: &'a str,
 }
@@ -167,7 +167,7 @@ pub(crate) fn build(
     rail_links: &[TransitRailLink],
     stream: &str,
     producer: &str,
-    produced_at: DateTime<Utc>,
+    produced_at: Instant,
     tag: SourceTag<'_>,
 ) -> Result<Item> {
     let network_id = network.network_id();

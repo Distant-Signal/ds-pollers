@@ -16,7 +16,8 @@ ingest-stream = { workspace = true }
 anyhow = "1.0.102"
 chrono = { version = "0.4.44", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
-common = { workspace = true, features = ["default"] }
+# `chrono-compat`: common's poll loop still takes chrono's times.
+common = { workspace = true, features = ["chrono-compat", "default"] }
 ds-runtime = { workspace = true, features = ["default"] }
 dotenvy = "0.15.7"
 metrics = "0.24"

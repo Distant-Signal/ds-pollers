@@ -209,7 +209,7 @@ async fn run() -> anyhow::Result<()> {
     let poll_loop = common::poller_loop::run_poll_loop_with_policy_and_cursor(
         &policy,
         "ldbws",
-        || sink.last_fetched(),
+        || async { Ok(sink.last_fetched().await?.map(Into::into)) },
         poll_interval,
         config.metrics.metrics_enabled,
         config.metrics_port,
