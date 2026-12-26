@@ -24,8 +24,8 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use common::ingest::DataRejected;
+use common::time::Instant;
 use common::{StationSample, StationSampleFailure, TrackedStopArrivalBoard, TrackedStopBoard};
 use ingest_stream::SchemaId;
 use ingest_stream::envelope::EnvelopeError;
@@ -73,7 +73,7 @@ impl SampleSink {
 
     /// The startup cursor (spec §11.3): the newest `produced_at` on
     /// `ds:ingest:station-samples` (`None`, poll now, for an empty stream).
-    pub(crate) async fn last_fetched(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
+    pub(crate) async fn last_fetched(&self) -> anyhow::Result<Option<Instant>> {
         Ok(self.stream.cursor().await?)
     }
 
@@ -159,7 +159,8 @@ fn encode_failures(
         .iter()
         .map(|failure| failure.failed_at)
         .max()
-        .unwrap_or_else(Utc::now);
+        // This poller's own clock, in the rows' chrono type.
+        .map_or_else(Instant::now, Instant::from);
     let mut snapshot = Snapshot::new();
     snapshot.add(
         stream.stream(),
@@ -198,7 +199,8 @@ fn encode(
         .chain(tracked.departures.iter().map(|board| board.polled_at))
         .chain(tracked.arrivals.iter().map(|board| board.polled_at))
         .max()
-        .unwrap_or_else(Utc::now);
+        // This poller's own clock, in the rows' chrono type.
+        .map_or_else(Instant::now, Instant::from);
     let mut snapshot = Snapshot::new();
     snapshot.add(
         stream.stream(),
@@ -229,16 +231,16 @@ fn encode(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use common::ingest;
+    use common::time::SignedDuration;
     use ingest_stream::Envelope;
 
     use super::*;
 
-    fn sample(crs: &str, polled_at: DateTime<Utc>) -> StationSample {
+    fn sample(crs: &str, polled_at: Instant) -> StationSample {
         StationSample {
             crs: crs.to_owned(),
-            polled_at,
+            polled_at: polled_at.into(),
             departures: Vec::new(),
             truncated_to: None,
         }
@@ -259,16 +261,16 @@ mod tests {
     #[test]
     fn failures_are_their_own_schema_on_the_same_stream() {
         let sink = stream_sink("redis://127.0.0.1:1", "unused");
-        let t0: DateTime<Utc> = "2026-10-08T12:00:00Z".parse().unwrap();
+        let t0: Instant = "2026-10-08T12:00:00Z".parse().unwrap();
         let failures = vec![
             StationSampleFailure {
                 crs: "PAD".to_owned(),
-                failed_at: t0,
+                failed_at: t0.into(),
                 reason: common::StationFetchFailure::Timeout,
             },
             StationSampleFailure {
                 crs: "EUS".to_owned(),
-                failed_at: t0 + TimeDelta::seconds(5),
+                failed_at: (t0 + SignedDuration::from_secs(5)).into(),
                 reason: common::StationFetchFailure::UpstreamError,
             },
         ];
@@ -280,26 +282,26 @@ mod tests {
             .map(|part| Envelope::decode(&part.fields).unwrap())
             .collect();
         assert_eq!(parts[0].schema.to_string(), "station-sample-failures/1");
-        assert_eq!(parts[0].produced_at, t0 + TimeDelta::seconds(5));
+        assert_eq!(parts[0].produced_at, t0 + SignedDuration::from_secs(5));
     }
 
     #[test]
     fn tracked_stop_boards_ride_the_same_snapshot_as_their_own_schema() {
         let sink = stream_sink("redis://127.0.0.1:1", "unused");
-        let t0: DateTime<Utc> = "2026-10-08T12:00:00Z".parse().unwrap();
+        let t0: Instant = "2026-10-08T12:00:00Z".parse().unwrap();
         let tracked = TrackedBoards {
             departures: vec![TrackedStopBoard {
                 train_uid: "W12345".to_owned(),
                 service_date: "2026-10-08".parse().unwrap(),
                 crs: "YRK".to_owned(),
-                polled_at: t0 + TimeDelta::seconds(90),
+                polled_at: (t0 + SignedDuration::from_secs(90)).into(),
                 departures: Vec::new(),
             }],
             arrivals: vec![TrackedStopArrivalBoard {
                 train_uid: "W12345".to_owned(),
                 service_date: "2026-10-08".parse().unwrap(),
                 crs: "LDS".to_owned(),
-                polled_at: t0 + TimeDelta::seconds(60),
+                polled_at: (t0 + SignedDuration::from_secs(60)).into(),
                 arrivals: Vec::new(),
             }],
         };
@@ -321,16 +323,16 @@ mod tests {
         assert!(
             parts
                 .iter()
-                .all(|part| part.produced_at == t0 + TimeDelta::seconds(90))
+                .all(|part| part.produced_at == t0 + SignedDuration::from_secs(90))
         );
     }
 
     #[test]
     fn a_cycle_is_one_snapshot_in_parts_of_100_stations_at_its_newest_polled_at() {
         let sink = stream_sink("redis://127.0.0.1:1", "unused");
-        let t0: DateTime<Utc> = "2026-10-08T12:00:00Z".parse().unwrap();
+        let t0: Instant = "2026-10-08T12:00:00Z".parse().unwrap();
         let samples: Vec<StationSample> = (0..250)
-            .map(|i| sample(&format!("Z{i:02}"), t0 + TimeDelta::seconds(i)))
+            .map(|i| sample(&format!("Z{i:02}"), t0 + SignedDuration::from_secs(i)))
             .collect();
         let snapshot = encode(&sink.stream, &samples, &TrackedBoards::default()).unwrap();
         assert_eq!(snapshot.parts().len(), 3);
@@ -340,7 +342,7 @@ mod tests {
             .iter()
             .map(|part| Envelope::decode(&part.fields).unwrap())
             .collect();
-        let newest = t0 + TimeDelta::seconds(249);
+        let newest = t0 + SignedDuration::from_secs(249);
         for (i, part) in parts.iter().enumerate() {
             assert_eq!(part.schema.to_string(), "station-samples/1");
             assert_eq!(part.produced_at, newest);
@@ -362,7 +364,7 @@ mod tests {
         let sink = stream_sink("redis://127.0.0.1:1", "ds:ingest:station-samples");
         let err = sink
             .deliver(
-                &[sample("ZQA", Utc::now())],
+                &[sample("ZQA", Instant::now())],
                 &TrackedBoards::default(),
                 Duration::from_millis(300),
             )
@@ -393,7 +395,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         );
-        let t1: DateTime<Utc> = "2026-10-08T12:00:00.250Z".parse().unwrap();
+        let t1: Instant = "2026-10-08T12:00:00.250Z".parse().unwrap();
 
         let sink = stream_sink(&redis_url, &stream);
         assert_eq!(
@@ -410,7 +412,7 @@ mod tests {
         .unwrap();
         assert_eq!(sink.last_fetched().await.unwrap(), Some(t1));
 
-        let t2 = t1 + TimeDelta::minutes(1);
+        let t2 = t1 + SignedDuration::from_mins(1);
         sink.deliver(
             &[sample("ZQA", t2)],
             &TrackedBoards::default(),

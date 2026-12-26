@@ -15,8 +15,8 @@ mod mapping;
 use std::io::Read;
 use std::time::Duration;
 
-use chrono::Utc;
 use clap::Parser;
+use common::time::Instant;
 use config::Config;
 use ingest_stream::SchemaId;
 use ingest_stream::snapshot::SnapshotStream;
@@ -270,7 +270,7 @@ async fn run() -> anyhow::Result<()> {
     // `ioi-lines/1` entries (`Sinks::cursor`).
     let poll_loop = common::poller_loop::run_poll_loop_with_cursor(
         "irish-rail-gtfs",
-        || sinks.cursor(),
+        || async { Ok(sinks.cursor().await?.map(Into::into)) },
         poll_interval,
         config.metrics_enabled,
         config.metrics_port,
@@ -306,7 +306,7 @@ impl Sinks {
     /// stations alone would then call the data fresh and leave lines a
     /// whole interval (a day) behind; this re-sends both instead (a
     /// duplicate stations snapshot, which the writer's guard absorbs).
-    async fn cursor(&self) -> anyhow::Result<Option<chrono::DateTime<Utc>>> {
+    async fn cursor(&self) -> anyhow::Result<Option<Instant>> {
         let stations = self.stations.last_produced_at().await?;
         let lines = self.lines.last_produced_at().await?;
         Ok(older_cursor(stations, lines))
@@ -315,16 +315,13 @@ impl Sinks {
 
 /// The older of two schemas' cursors; `None` ("poll now") when either has
 /// never been written.
-fn older_cursor(
-    a: Option<chrono::DateTime<Utc>>,
-    b: Option<chrono::DateTime<Utc>>,
-) -> Option<chrono::DateTime<Utc>> {
+fn older_cursor(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     Some(a?.min(b?))
 }
 
 async fn poll_once(client: &Client, config: &Config, sinks: &Sinks) -> anyhow::Result<()> {
     // The snapshots' `produced_at` (decision D13): the fetch time.
-    let fetched_at = Utc::now();
+    let fetched_at = Instant::now();
     let bytes = download_gtfs_zip(client, &config.gtfs_url).await?;
 
     // Both steps are synchronous, CPU-bound work over a potentially large
@@ -575,14 +572,10 @@ mod reject_gtfs_zip_bomb_tests {
 
 #[cfg(test)]
 mod cursor_tests {
-    use chrono::TimeZone;
-
     use super::*;
 
-    fn at(hour: u32) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 4, hour, 0, 0)
-            .single()
-            .unwrap_or_default()
+    fn at(hour: u32) -> Instant {
+        format!("2026-11-04T{hour:02}:00:00Z").parse().unwrap()
     }
 
     #[test]

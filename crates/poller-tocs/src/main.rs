@@ -85,7 +85,7 @@ async fn run() -> anyhow::Result<()> {
     // The startup cursor is the stream's newest entry (spec §11.3).
     let poll_loop = common::poller_loop::run_poll_loop_with_cursor(
         "tocs",
-        || async { Ok(stream.last_produced_at().await?) },
+        || async { Ok(stream.last_produced_at().await?.map(Into::into)) },
         poll_interval,
         config.metrics.metrics_enabled,
         config.metrics_port,
@@ -141,7 +141,7 @@ async fn poll_at(
 
     tracing::info!(count = tocs.len(), "parsed TOCs from RDM feed");
 
-    stream.publish(&tocs, fetched_at.into()).await?;
+    stream.publish(&tocs, fetched_at).await?;
     Ok(())
 }
 

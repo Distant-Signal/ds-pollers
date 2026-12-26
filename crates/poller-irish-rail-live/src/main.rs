@@ -29,9 +29,9 @@ mod schema;
 
 use std::time::Duration;
 
-use chrono::Utc;
 use clap::Parser;
 use common::island_of_ireland::IslandOfIrelandLiveStation;
+use common::time::{Instant, SignedDuration};
 use config::Config;
 use ingest_stream::SchemaId;
 use ingest_stream::snapshot::SnapshotStream;
@@ -148,7 +148,7 @@ async fn run() -> anyhow::Result<()> {
     // The startup cursor is the newest `ioi-station-samples/1` entry.
     let poll_loop = common::poller_loop::run_poll_loop_with_cursor(
         "irish-rail-live",
-        || async { Ok(samples.last_produced_at().await?) },
+        || async { Ok(samples.last_produced_at().await?.map(Into::into)) },
         poll_interval,
         config.metrics.metrics_enabled,
         config.metrics_port,
@@ -172,7 +172,7 @@ async fn run() -> anyhow::Result<()> {
 /// How often the station list is re-sent even when unchanged, so a
 /// snapshot the writer could not apply (one sent before it knew the
 /// schema, say) is not the last one it sees.
-const STATION_LIST_RESEND: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+const STATION_LIST_RESEND: SignedDuration = SignedDuration::from_hours(1);
 
 /// The `ioi-live-stations/1` producer: sends `getAllStationsXML`'s list
 /// when it differs from the last one sent, or [`STATION_LIST_RESEND`]
@@ -180,7 +180,7 @@ const STATION_LIST_RESEND: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 /// rather than one every cycle.
 struct StationListSink {
     stream: SnapshotStream,
-    last: tokio::sync::Mutex<Option<(Vec<IslandOfIrelandLiveStation>, chrono::DateTime<Utc>)>>,
+    last: tokio::sync::Mutex<Option<(Vec<IslandOfIrelandLiveStation>, Instant)>>,
 }
 
 impl StationListSink {
@@ -195,7 +195,7 @@ impl StationListSink {
     /// [`STATION_LIST_RESEND`] before `now`. A failure is logged, not
     /// returned: the departure boards matter more than the list, and the
     /// next cycle tries again.
-    async fn offer(&self, stations: &[IslandOfIrelandLiveStation], now: chrono::DateTime<Utc>) {
+    async fn offer(&self, stations: &[IslandOfIrelandLiveStation], now: Instant) {
         let mut last = self.last.lock().await;
         if !should_send(last.as_ref(), stations, now) {
             return;
@@ -210,9 +210,9 @@ impl StationListSink {
 /// Whether [`StationListSink::offer`] sends `stations` given the last list
 /// sent and when.
 fn should_send(
-    last: Option<&(Vec<IslandOfIrelandLiveStation>, chrono::DateTime<Utc>)>,
+    last: Option<&(Vec<IslandOfIrelandLiveStation>, Instant)>,
     stations: &[IslandOfIrelandLiveStation],
-    now: chrono::DateTime<Utc>,
+    now: Instant,
 ) -> bool {
     !stations.is_empty()
         && last.is_none_or(|(sent, at)| {
@@ -228,7 +228,7 @@ async fn poll_once(
 ) -> anyhow::Result<()> {
     // The snapshot's `produced_at` (decision D13): the cycle's start. Each
     // sample also carries its own `polled_at`, the writer's observed time.
-    let fetched_at = Utc::now();
+    let fetched_at = Instant::now();
     let mut live_stations = Vec::new();
     // One board per station: the live list's alias codes are skipped
     // (DS-373, `aliases`). An operator's override list is fetched as given.
@@ -571,13 +571,13 @@ mod tests {
 
     #[test]
     fn the_station_list_is_sent_when_it_changes_or_an_hour_passes() {
-        let t0: chrono::DateTime<Utc> = "2026-11-04T12:00:00Z".parse().unwrap();
+        let t0: Instant = "2026-11-04T12:00:00Z".parse().unwrap();
         let list = vec![live("AAA"), live("BBB")];
         assert!(should_send(None, &list, t0));
         // Nothing to send (an override, or an empty upstream list).
         assert!(!should_send(None, &[], t0));
         let sent = (list.clone(), t0);
-        let soon = t0 + chrono::TimeDelta::minutes(5);
+        let soon = t0 + SignedDuration::from_mins(5);
         assert!(!should_send(Some(&sent), &list, soon));
         assert!(should_send(Some(&sent), &[live("AAA")], soon));
         assert!(should_send(Some(&sent), &list, t0 + STATION_LIST_RESEND));

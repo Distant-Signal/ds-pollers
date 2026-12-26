@@ -15,7 +15,8 @@ health-http = { workspace = true }
 anyhow = "1.0.102"
 chrono = { version = "0.4.44", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
-common = { workspace = true, features = ["default"] }
+# `chrono-compat`: common's rows and poll loop still take chrono's times.
+common = { workspace = true, features = ["chrono-compat", "default"] }
 # The line catalogue, embedded (`--lines-dir` defaults to it).
 ds-lines = { workspace = true }
 ds-runtime = { workspace = true, features = ["default"] }
