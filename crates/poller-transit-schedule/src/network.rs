@@ -88,6 +88,12 @@ pub(crate) struct NetworkConfig {
     /// How overlapping TXC documents share a line's dates.
     #[serde(default)]
     pub override_rule: OverrideRule,
+    /// When the network's night ends, `HH:MM`: the feed writes a trip that
+    /// starts before this as `00:xx` of the service day whose evening it
+    /// ends, not as `24:xx`, so the adapter adds the day back. Absent: every
+    /// time is taken as written. GTFS networks only.
+    #[serde(default, deserialize_with = "clock_seconds")]
+    pub night_ends: Option<i32>,
     /// Suffixes removed from stop names and headsigns, after the
     /// ` (<name>)` one (`NaPTAN` names NET's stops `Basford Tram Stop`).
     #[serde(default)]
@@ -150,6 +156,18 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D
         OneOrMany::One(one) => vec![one],
         OneOrMany::Many(many) => many,
     })
+}
+
+/// `HH:MM` as seconds after midnight.
+fn clock_seconds<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<i32>, D::Error> {
+    let text = String::deserialize(de)?;
+    let seconds = text.split_once(':').and_then(|(h, m)| {
+        let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+        ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 3600 + m * 60)
+    });
+    seconds
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom(format!("{text:?} is not HH:MM")))
 }
 
 impl NetworkConfig {

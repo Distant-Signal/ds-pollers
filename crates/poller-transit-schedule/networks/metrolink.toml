@@ -15,6 +15,12 @@ nocs = ["METL"]
 replacement_bus_route_names = ["Replacement Bus"]
 naptan_area = "940"
 atco_prefix = "9400ZZMA"
+# BODS writes the last trams of a night as 00:xx or 01:xx of the service day
+# that began the morning before: on 2026-12-29 Friday's service had 88 such
+# trips to 01:49, Sunday's 22 to 00:34, and New Year's Eve's 119 to 02:22.
+# TfGM's own GTFS has the same trips at 24:xx to 26:xx. No tram starts
+# between then and 04:58.
+night_ends = "04:00"
 
 [attribution]
 licence = "OGL-UK-3.0"
