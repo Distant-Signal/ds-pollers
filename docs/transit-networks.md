@@ -68,7 +68,8 @@ Each step is its own Ranma-Config change. Wait for each to settle.
    `pollerTransitSchedule.networks.metrolink.enabled: true`. Leave
    `situationsEnabled` off for now. The ingest-writer restarts for its
    `INGEST_WRITER_STREAMS`; the producer starts and downloads the
-   timetable (about 123 MB, a few minutes).
+   timetable (123 MB on 2026-10-09 and 182 MB on 2026-12-29, a few
+   minutes; the cap is 400 MiB).
 
 3. **Check the timetable, with nothing public.**
    - The stream: `$REDIS XLEN ds:ingest:transit-metrolink` and
@@ -88,10 +89,24 @@ Each step is its own Ranma-Config change. Wait for each to settle.
      ```
 
      Expect one `active` version whose `counts` show 7 lines, about 300
-     stops (199 platforms and their stations), about 109 patterns and some
-     15,000 trips (the spec's §3.2 figures for October 2026), a horizon of
-     60 days from today, and a `transit-metrolink-timetable` freshness from
-     the commit.
+     stops (199 platforms and their stations), about 110 to 140 patterns
+     and 5,000 to 15,000 trips, a horizon of 60 days from today, and a
+     `transit-metrolink-timetable` freshness from the commit. The trips
+     count is one set of Monday to Thursday, Friday, Saturday and Sunday
+     services (5,194 in the January 2027 timetable) for each of TfGM's
+     timetables in the next 60 days, so it is highest around Christmas.
+   - The night: a Friday's last trams are on Friday, at 24:xx and 25:xx,
+     and no trip starts between 00:00 and 04:00 ("After midnight" below):
+
+     ```sql
+     SELECT count(*) FILTER (WHERE start_s < 14400) AS before_four,
+            count(*) FILTER (WHERE start_s >= 86400) AS after_midnight
+       FROM transit_trips t JOIN transit_networks n
+         ON n.network = t.network AND n.active_feed_version = t.feed_version
+      WHERE t.network = 'metrolink';
+     ```
+
+     `before_four` is 0 and `after_midnight` is not.
    - The producer's metrics: `transit_feed_fetch_total{outcome="ok"}`,
      no `transit_feed_refused_total`.
 
@@ -122,6 +137,49 @@ Each step is its own Ranma-Config change. Wait for each to settle.
 3. Optionally the Redis client off (one more Redis restart), then the
    Secret key removed.
 4. To remove the data too, see "Turning a network off for good".
+
+## What Metrolink's timetable gets wrong
+
+Compared on 2026-12-29 with TfGM's own GTFS, which has the same trams:
+
+- **After midnight.** BODS writes a night's last trams as 00:xx and 01:xx of
+  the service day that began the morning before, not as 24:xx. Friday's
+  01:49, which runs on Saturday morning, reads as 01:49 on Friday. The
+  network file's `night_ends = "04:00"` makes the adapter add the day back
+  to every trip that starts before then. The first producer with it
+  publishes a new timetable at its next daily cycle; a `timetableRefresh`
+  token does it at once.
+- **Days left out.** BODS has no Metrolink trams on 2 and 4 January 2027,
+  when TfGM's file has 1,361 and 1,365, and changes 2 August 2027 too. All
+  three are bank holidays in Scotland only, which is probably why: expect
+  the others. On a day left out the producer holds the feed back ("no
+  service today", below), stop pages say the timetable lists no departures
+  and can miss days, and the planner has no trams.
+- **Christmas and New Year.** TfGM replaces the usual timetable with short
+  ones. As they drop out of the 60 days the trips count falls: from the
+  2026-12-29 file, 9,763 that day, 7,469 on 1 January 2027 and 5,194 on
+  3 January. That is over the usual sharp-drop limit of 0.3, so the chart
+  sets Metrolink's `feedMaxDropFraction` to 0.6. If it is refused all the
+  same, the active timetable already has the days ahead and pages stay
+  right for up to 60 days, but nothing newer is taken until the limit is
+  raised.
+
+## When a timetable ends or a new one is late
+
+BODS rebuilds its file every night, whether or not TfGM sent a new timetable,
+and each commit covers yesterday to 60 days ahead.
+
+- **BODS is down, or its file is refused.** The last good timetable stays
+  active, with real dates up to 60 days after it was sent.
+  `DistantSignalTransitFeedRefused` fires for a refusal (or
+  `DistantSignalScheduledJobFailed`, as a CronJob) and
+  `DistantSignalIngestSourceStale` after 36 hours. Past the 60 days, boards
+  say the date isn't published.
+- **TfGM's timetable ends with no successor.** Its last day is an ordinary
+  one. The days after it, inside the 60, have no trams: stop pages say the
+  timetable lists none that day and may have missed it. Within 3 days of the
+  end the producer still publishes or holds back; with no service on 4 days
+  running it refuses (`no_service_today`).
 
 ## Trip planning
 

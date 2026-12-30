@@ -20,6 +20,9 @@
 //!    expired services in the file for a while).
 //! 6. Folding: each trip becomes a pattern (line, direction, the calls'
 //!    platforms and offsets from the first departure) plus its start time.
+//!    BODS writes Metrolink's trams after midnight as 00:xx of the service
+//!    day whose evening they end, a day early: a network file's
+//!    `night_ends` puts them back at 24:xx.
 //! 7. Each line's station order per direction: its longest pattern's,
 //!    merged with its other patterns' stations.
 
@@ -41,6 +44,8 @@ use crate::network::NetworkConfig;
 /// 2026-10-14; the cap bounds the time a hostile zip can cost (the parse
 /// streams, so memory does not depend on it).
 pub(crate) const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+const DAY_S: i32 = 24 * 3600;
 
 /// How to read a feed.
 #[derive(Debug, Clone, Copy)]
@@ -614,10 +619,14 @@ fn fold(
             RouteKind::Line(l) => Some(l),
             RouteKind::ReplacementBus => None,
         };
-        keyed.push(Some((
-            (line, trip.direction, key_calls),
-            start.unwrap_or(0),
-        )));
+        // A trip written as 00:xx of the service day whose evening it ends
+        // (`night_ends`) gets that day back.
+        let start = start.unwrap_or(0);
+        let start = match network.night_ends {
+            Some(night_ends) if start < night_ends => start + DAY_S,
+            _ => start,
+        };
+        keyed.push(Some(((line, trip.direction, key_calls), start)));
     }
     let mut by_key: BTreeMap<&PatternKey, Vec<usize>> = BTreeMap::new();
     for (i, entry) in keyed.iter().enumerate() {
@@ -950,6 +959,45 @@ mod tests {
         assert_eq!(model.stops.len(), 4);
         assert_eq!(model.stops[0].stop_id, "9400ZZMAAAA");
         assert_eq!(model.stops[0].name, "Aaa");
+    }
+
+    #[test]
+    fn an_after_midnight_trip_belongs_to_the_evening_before() {
+        // BODS writes Metrolink's last trams as 00:xx of the service day
+        // that began the morning before (TfGM's own file has them at
+        // 24:xx): Friday's 00:30 runs on Saturday morning. The first
+        // trams, from 04:58, are the day's own.
+        let stop_times = "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n\
+            T1,00:30:00,00:30:00,9400ZZMAAAA1,1,0,1\n\
+            T1,00:50:00,00:50:00,9400ZZMABBB1,2,1,0\n\
+            T2,04:58:00,04:58:00,9400ZZMAAAA1,1,0,1\n\
+            T2,05:18:00,05:18:00,9400ZZMABBB1,2,1,0\n";
+        let model = |network: &NetworkConfig, stop_times: &str| {
+            parse(
+                Cursor::new(feed(ROUTES, stop_times)),
+                network,
+                &options("2026-10-15"),
+            )
+            .unwrap()
+        };
+        let starts = |m: &TransitModel| -> Vec<i32> { m.trips.iter().map(|t| t.start_s).collect() };
+        let shifted = model(&metrolink(), stop_times);
+        assert_eq!(starts(&shifted), [24 * 3600 + 1800, 4 * 3600 + 58 * 60]);
+        // Only the start moves: both trips still share one pattern.
+        assert_eq!(shifted.patterns.len(), 1);
+        assert_eq!(shifted.patterns[0].stops[1].arr_offset_s, 1200);
+        // A feed that writes them past 24:00 already is left alone.
+        let past = stop_times
+            .replace("00:30:00", "24:30:00")
+            .replace("00:50:00", "24:50:00");
+        assert_eq!(starts(&model(&metrolink(), &past)), starts(&shifted));
+        // A network that does not say when its night ends is not moved.
+        let mut plain = metrolink();
+        plain.night_ends = None;
+        assert_eq!(
+            starts(&model(&plain, stop_times)),
+            [1800, 4 * 3600 + 58 * 60]
+        );
     }
 
     #[test]
