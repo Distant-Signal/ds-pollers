@@ -99,7 +99,8 @@ pub(crate) struct Config {
     pub tracked_stop_poll_enabled: bool,
 
     /// The tracked-stop lane's own budget: at most this many requests a
-    /// cycle, soonest departure first; the rest wait for the next cycle.
+    /// cycle, current journeys first, then soonest departure first; the rest
+    /// wait for the next cycle.
     /// Within `HOURLY_REQUEST_BUDGET` when that is set: the lane's requests
     /// count against its rolling hour, and the lane stops when the hour is
     /// spent.
@@ -118,7 +119,8 @@ pub(crate) struct Config {
     pub tracked_stop_arrivals_enabled: bool,
 
     /// The arrivals sub-lane's own budget: at most this many requests a
-    /// cycle, soonest arrival first. Separate from the departure lane's
+    /// cycle, current journeys first, then soonest arrival first. Separate
+    /// from the departure lane's
     /// `TRACKED_STOP_MAX_REQUESTS_PER_CYCLE`: the arrivals product is its
     /// own RDM subscription.
     /// Six: about what fits its 3 s share of the cycle

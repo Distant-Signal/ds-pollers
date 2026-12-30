@@ -17,9 +17,14 @@
 //!   within [`NEAR`] of departure ([`Cadence`]).
 //! - **Budget**: its own per-cycle one, separate from the station
 //!   rotation's: at most `TRACKED_STOP_MAX_REQUESTS_PER_CYCLE` requests and
-//!   [`LANE_TIME_BUDGET`] a cycle, soonest departure first. Each request
+//!   [`LANE_TIME_BUDGET`] a cycle, in the order below. Each request
 //!   also counts against `HOURLY_REQUEST_BUDGET`'s rolling hour when that
 //!   is set (`budget.rs`). Off unless `TRACKED_STOP_POLL_ENABLED`.
+//! - **Order**: the stops of current journeys first, then those that only an
+//!   earlier version of a journey has (the train someone was moved off, kept
+//!   as evidence, DS-1374); soonest departure first in each. So in no
+//!   cycle does a train someone has left take a request from one they are on.
+//!   The hourly budget has no such order: a poll of either counts against it.
 //! - **Output**: one `tracked-stop-boards/1` row per stop polled, in the
 //!   same snapshot as the cycle's station samples.
 //!
@@ -94,6 +99,7 @@ pub(crate) fn arrival_as_target(
         service_date: target.service_date,
         crs: target.crs.clone(),
         departs_at: target.arrives_at,
+        current_journey: target.current_journey,
     }
 }
 
@@ -141,7 +147,8 @@ pub(crate) struct Cadence {
 }
 
 impl Cadence {
-    /// The targets due a poll at `now`, soonest departure first.
+    /// The targets due a poll at `now`: those of current journeys first, then
+    /// soonest departure first.
     pub(crate) fn due<'a>(
         &self,
         targets: &'a [TrackedStopTarget],
@@ -161,7 +168,7 @@ impl Cadence {
                     .is_none_or(|last| now - *last >= interval)
             })
             .collect();
-        due.sort_by_key(|target| target.departs_at);
+        due.sort_by_key(|target| (!target.current_journey, target.departs_at));
         due
     }
 
@@ -207,6 +214,15 @@ mod tests {
             service_date: NaiveDate::from_ymd_opt(2099, 7, 10).expect("date"),
             crs: crs.to_string(),
             departs_at: at(departs_in),
+            current_journey: true,
+        }
+    }
+
+    /// [`target`] for a stop only an earlier version of a journey has.
+    fn earlier(uid: &str, crs: &str, departs_in: i64) -> TrackedStopTarget {
+        TrackedStopTarget {
+            current_journey: false,
+            ..target(uid, crs, departs_in)
         }
     }
 
@@ -220,6 +236,22 @@ mod tests {
             .map(|t| t.train_uid.as_str())
             .collect();
         assert_eq!(due, ["B", "A"]);
+    }
+
+    /// DS-1374: under the request cap, a train someone has left waits for every
+    /// train someone is on, however soon it departs.
+    #[test]
+    fn current_journeys_come_before_earlier_versions() {
+        let targets = [
+            earlier("LEFT-SOON", "YRK", 2),
+            target("ON-LATER", "LDS", 90),
+            earlier("LEFT-SOONER", "YRK", 1),
+            target("ON-SOON", "LDS", 30),
+        ];
+        let cadence = Cadence::default();
+        let due = cadence.due(&targets, at(0));
+        let order: Vec<&str> = due.iter().map(|t| t.train_uid.as_str()).collect();
+        assert_eq!(order, ["ON-SOON", "ON-LATER", "LEFT-SOONER", "LEFT-SOON"]);
     }
 
     #[test]
@@ -289,9 +321,11 @@ mod tests {
             service_date: NaiveDate::from_ymd_opt(2099, 7, 10).expect("date"),
             crs: "LDS".to_string(),
             arrives_at: at(45),
+            current_journey: false,
         };
         let target = arrival_as_target(&arrival);
         assert_eq!(target.departs_at, at(45));
+        assert!(!target.current_journey, "still after the current journeys");
         assert_eq!(Cadence::default().due(&[target], at(0)).len(), 1);
     }
 

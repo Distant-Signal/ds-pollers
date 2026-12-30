@@ -981,11 +981,11 @@ fn register_tracked_stop_metrics() {
 }
 
 /// The tracked-stop lane (`tracked_stops.rs`): reads the stops in the
-/// horizon, then polls the ones due, soonest first, up to the per-cycle
-/// cap and [`tracked_stops::LANE_TIME_BUDGET`], each request charged to the
-/// hourly request budget (LEG-18, [`RequestBudget::try_acquire_hourly`]). A
-/// failed read or request is logged and skipped; the lane alone never fails
-/// the cycle (`poll_once` fails one in which every request failed).
+/// horizon, then polls the ones due, current journeys first and then soonest
+/// first, up to the per-cycle cap and [`tracked_stops::LANE_TIME_BUDGET`],
+/// each request charged to the hourly request budget (LEG-18,
+/// [`RequestBudget::try_acquire_hourly`]). A failed read or request is
+/// logged and skipped; the lane alone never fails the cycle (`poll_once` fails one in which every request failed).
 #[expect(
     clippy::cast_precision_loss,
     reason = "a gauge takes f64; the target count stays far below 2^52"
@@ -1148,7 +1148,7 @@ const TRACKED_STOP_ARRIVAL_TARGETS_METRIC: &str = "ldbws_tracked_stop_arrival_ta
 
 /// The arrivals sub-lane (`tracked_stops.rs`, DS-152): reads the alighting
 /// stops in the horizon, then polls the arrivals product for the ones due,
-/// soonest arrival first, up to its own cap and
+/// current journeys first and then soonest arrival first, up to its own cap and
 /// [`tracked_stops::ARRIVALS_TIME_BUDGET`]. A failed read or request is
 /// logged and skipped; the sub-lane alone never fails the cycle. Not charged
 /// to the hourly request budget: that caps `GetDepBoardWithDetails`, and
@@ -1891,6 +1891,7 @@ mod tests {
             service_date: Utc::now().date_naive(),
             crs: crs.to_string(),
             departs_at: Utc::now() + chrono::Duration::minutes(departs_in_minutes),
+            current_journey: true,
         }
     }
 
