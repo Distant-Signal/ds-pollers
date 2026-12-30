@@ -52,6 +52,7 @@ use common::{
     TrackedStopBoard,
 };
 use config::Config;
+use ds_store::reads::tracked_stop_targets::TrackedStopTarget;
 use platform_history::PlatformHistory;
 use reqwest::{Client, StatusCode};
 use rotation::Rotation;
@@ -938,12 +939,30 @@ async fn sample_all_stations(
 /// `ldbws_tracked_stop_polls_total{outcome}`: tracked-stop board requests,
 /// `ok` or `error`.
 const TRACKED_STOP_POLLS_METRIC: &str = "ldbws_tracked_stop_polls_total";
-/// `ldbws_tracked_stop_skipped_total`: stops due a poll that the lane's
-/// per-cycle cap or time budget left for the next cycle.
+/// `ldbws_tracked_stop_skipped_total{current}`: stops due a poll that the
+/// lane's per-cycle cap or time budget, or the hourly request budget, left for
+/// a later cycle. `current` is `true` for the stops of current journeys and
+/// `false` for those only an earlier version of a journey has (DS-1406).
 const TRACKED_STOP_SKIPPED_METRIC: &str = "ldbws_tracked_stop_skipped_total";
-/// `ldbws_tracked_stop_targets`: tracked stops within the lane's horizon at
-/// the last cycle.
+/// `ldbws_tracked_stop_targets{current}`: tracked stops within the lane's
+/// horizon at the last cycle.
 const TRACKED_STOP_TARGETS_METRIC: &str = "ldbws_tracked_stop_targets";
+
+/// Adds the stops a lane left for a later cycle to `metric`, by `current`.
+fn count_skipped_stops(metric: &str, skipped: &[&TrackedStopTarget]) {
+    for (current, stops) in tracked_stops::count_by_current(skipped.iter().copied()) {
+        metrics::counter!(ds_runtime::metrics::metric_name(metric), "current" => current)
+            .increment(u64::from(stops));
+    }
+}
+
+/// Sets `metric` to the number of `targets`, by `current`.
+fn set_target_stops(metric: &str, targets: &[TrackedStopTarget]) {
+    for (current, stops) in tracked_stops::count_by_current(targets) {
+        metrics::gauge!(ds_runtime::metrics::metric_name(metric), "current" => current)
+            .set(f64::from(stops));
+    }
+}
 
 /// Every tracked-stop series at 0, so `rate()` works before the first poll.
 fn register_tracked_stop_metrics() {
@@ -955,14 +974,8 @@ fn register_tracked_stop_metrics() {
         )
         .increment(0);
     }
-    metrics::counter!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_SKIPPED_METRIC
-    ))
-    .increment(0);
-    metrics::gauge!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_TARGETS_METRIC
-    ))
-    .set(0.0);
+    count_skipped_stops(TRACKED_STOP_SKIPPED_METRIC, &[]);
+    set_target_stops(TRACKED_STOP_TARGETS_METRIC, &[]);
     for outcome in ["ok", "error"] {
         metrics::counter!(
             ds_runtime::metrics::metric_name(TRACKED_STOP_ARRIVAL_POLLS_METRIC),
@@ -970,14 +983,8 @@ fn register_tracked_stop_metrics() {
         )
         .increment(0);
     }
-    metrics::counter!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_ARRIVAL_SKIPPED_METRIC
-    ))
-    .increment(0);
-    metrics::gauge!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_ARRIVAL_TARGETS_METRIC
-    ))
-    .set(0.0);
+    count_skipped_stops(TRACKED_STOP_ARRIVAL_SKIPPED_METRIC, &[]);
+    set_target_stops(TRACKED_STOP_ARRIVAL_TARGETS_METRIC, &[]);
 }
 
 /// The tracked-stop lane (`tracked_stops.rs`): reads the stops in the
@@ -986,10 +993,6 @@ fn register_tracked_stop_metrics() {
 /// each request charged to the hourly request budget (LEG-18,
 /// [`RequestBudget::try_acquire_hourly`]). A failed read or request is
 /// logged and skipped; the lane alone never fails the cycle (`poll_once` fails one in which every request failed).
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a gauge takes f64; the target count stays far below 2^52"
-)]
 async fn sample_tracked_stops(
     client: &Client,
     config: &Config,
@@ -1015,10 +1018,7 @@ async fn sample_tracked_stops(
             return LanePass::default();
         }
     };
-    metrics::gauge!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_TARGETS_METRIC
-    ))
-    .set(targets.len() as f64);
+    set_target_stops(TRACKED_STOP_TARGETS_METRIC, &targets);
     cadence.prune(now);
     let due = cadence.due(&targets, now);
     let pass = poll_tracked_stops(
@@ -1030,11 +1030,10 @@ async fn sample_tracked_stops(
         request_budget,
     )
     .await;
-    let skipped = due.len().saturating_sub(pass.attempted);
-    metrics::counter!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_SKIPPED_METRIC
-    ))
-    .increment(u64::try_from(skipped).unwrap_or(u64::MAX));
+    count_skipped_stops(
+        TRACKED_STOP_SKIPPED_METRIC,
+        due.get(pass.attempted..).unwrap_or_default(),
+    );
     pass
 }
 
@@ -1061,7 +1060,7 @@ impl<T> Default for LanePass<T> {
 async fn poll_tracked_stops(
     client: &Client,
     config: &Config,
-    due: &[&ds_store::reads::tracked_stop_targets::TrackedStopTarget],
+    due: &[&TrackedStopTarget],
     cadence: &mut Cadence,
     platform_history: &mut PlatformHistory,
     request_budget: &mut RequestBudget,
@@ -1139,10 +1138,10 @@ async fn poll_tracked_stops(
 /// `ldbws_tracked_stop_arrival_polls_total{outcome}`: arrival board
 /// requests of the arrivals sub-lane (DS-152), `ok` or `error`.
 const TRACKED_STOP_ARRIVAL_POLLS_METRIC: &str = "ldbws_tracked_stop_arrival_polls_total";
-/// `ldbws_tracked_stop_arrival_skipped_total`: alighting stops due a poll
-/// that the sub-lane's cap or time budget left for the next cycle.
+/// `ldbws_tracked_stop_arrival_skipped_total{current}`: alighting stops
+/// due a poll that the sub-lane's cap or time budget left for the next cycle.
 const TRACKED_STOP_ARRIVAL_SKIPPED_METRIC: &str = "ldbws_tracked_stop_arrival_skipped_total";
-/// `ldbws_tracked_stop_arrival_targets`: alighting stops within the
+/// `ldbws_tracked_stop_arrival_targets{current}`: alighting stops within the
 /// horizon at the last cycle.
 const TRACKED_STOP_ARRIVAL_TARGETS_METRIC: &str = "ldbws_tracked_stop_arrival_targets";
 
@@ -1153,10 +1152,6 @@ const TRACKED_STOP_ARRIVAL_TARGETS_METRIC: &str = "ldbws_tracked_stop_arrival_ta
 /// logged and skipped; the sub-lane alone never fails the cycle. Not charged
 /// to the hourly request budget: that caps `GetDepBoardWithDetails`, and
 /// the arrivals product is a separate RDM subscription with its own key.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a gauge takes f64; the target count stays far below 2^52"
-)]
 async fn sample_tracked_arrivals(
     client: &Client,
     config: &Config,
@@ -1184,14 +1179,11 @@ async fn sample_tracked_arrivals(
             return LanePass::default();
         }
     };
-    metrics::gauge!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_ARRIVAL_TARGETS_METRIC
-    ))
-    .set(targets.len() as f64);
     let targets: Vec<_> = targets
         .iter()
         .map(tracked_stops::arrival_as_target)
         .collect();
+    set_target_stops(TRACKED_STOP_ARRIVAL_TARGETS_METRIC, &targets);
     cadence.prune(now);
     let due = cadence.due(&targets, now);
     let cap =
@@ -1247,11 +1239,10 @@ async fn sample_tracked_arrivals(
             () = work => {}
         }
     }
-    let skipped = due.len().saturating_sub(attempted);
-    metrics::counter!(ds_runtime::metrics::metric_name(
-        TRACKED_STOP_ARRIVAL_SKIPPED_METRIC
-    ))
-    .increment(u64::try_from(skipped).unwrap_or(u64::MAX));
+    count_skipped_stops(
+        TRACKED_STOP_ARRIVAL_SKIPPED_METRIC,
+        due.get(attempted..).unwrap_or_default(),
+    );
     LanePass { boards, attempted }
 }
 
@@ -1881,12 +1872,8 @@ mod tests {
         assert_eq!(pass.attempted, 0);
     }
 
-    fn tracked_target(
-        uid: &str,
-        crs: &str,
-        departs_in_minutes: i64,
-    ) -> ds_store::reads::tracked_stop_targets::TrackedStopTarget {
-        ds_store::reads::tracked_stop_targets::TrackedStopTarget {
+    fn tracked_target(uid: &str, crs: &str, departs_in_minutes: i64) -> TrackedStopTarget {
+        TrackedStopTarget {
             train_uid: uid.to_string(),
             service_date: Utc::now().date_naive(),
             crs: crs.to_string(),

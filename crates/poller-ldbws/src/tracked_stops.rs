@@ -183,6 +183,23 @@ impl Cadence {
     }
 }
 
+/// How many of `targets` belong to a current journey (`"true"`) and how many
+/// only to an earlier version of one (`"false"`), as the `current` label of the
+/// lanes' metrics. Always both, so a count that falls to 0 is set to 0.
+pub(crate) fn count_by_current<'a>(
+    targets: impl IntoIterator<Item = &'a TrackedStopTarget>,
+) -> [(&'static str, u32); 2] {
+    let (mut current, mut earlier) = (0, 0);
+    for target in targets {
+        if target.current_journey {
+            current += 1;
+        } else {
+            earlier += 1;
+        }
+    }
+    [("true", current), ("false", earlier)]
+}
+
 /// `timeOffset` and `timeWindow` (minutes) for a board around
 /// `departs_at`, seen from `now`.
 pub(crate) fn window(departs_at: DateTime<Utc>, now: DateTime<Utc>) -> (i64, i64) {
@@ -252,6 +269,30 @@ mod tests {
         let due = cadence.due(&targets, at(0));
         let order: Vec<&str> = due.iter().map(|t| t.train_uid.as_str()).collect();
         assert_eq!(order, ["ON-SOON", "ON-LATER", "LEFT-SOONER", "LEFT-SOON"]);
+    }
+
+    /// DS-1406: what the cap leaves out is counted apart for current journeys,
+    /// and a lane with no such stop still reports 0.
+    #[test]
+    fn stops_are_counted_by_current_journey() {
+        let targets = [
+            earlier("LEFT", "YRK", 2),
+            target("ON-LATER", "LDS", 90),
+            earlier("LEFT-LATER", "YRK", 9),
+            target("ON-SOON", "LDS", 30),
+        ];
+        assert_eq!(count_by_current(&targets), [("true", 2), ("false", 2)]);
+        let cadence = Cadence::default();
+        let due = cadence.due(&targets, at(0));
+        assert_eq!(
+            count_by_current(due[1..].iter().copied()),
+            [("true", 1), ("false", 2)]
+        );
+        assert_eq!(
+            count_by_current(due[2..].iter().copied()),
+            [("true", 0), ("false", 2)]
+        );
+        assert_eq!(count_by_current([]), [("true", 0), ("false", 0)]);
     }
 
     #[test]
